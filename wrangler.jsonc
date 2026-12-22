@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Must match the Worker's name in the Cloudflare dashboard.
+  "name": "ptapp",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  "durable_objects": { "bindings": [{ "name": "APP", "class_name": "PtApp" }] },
+  // The database lives in this class. Renaming or removing it here can delete everyone's data.
+  "exports": { "PtApp": { "type": "durable-object", "storage": "sqlite" } },
+  // Settings added in the dashboard survive each deploy.
+  "keep_vars": true,
+  "observability": { "enabled": true }
+}

@@ -1,7 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { sqliteStore } from '../src/store-sqlite.js';
-import { createApp, ensureOwner } from '../server.js';
+import { fileStore } from '../src/store-node.js';
+import { ensureOwner } from '../src/web.js';
+import { createApp } from '../server.js';
 
 const today = new Date().toISOString().slice(0, 10);
 let base, server, store;
@@ -26,8 +27,7 @@ const workout = { name: 'Plan', notes: '', days: [{ id: 'a', name: 'Day A', week
 const meal = { name: 'Food', notes: '', meals: [{ id: 'm1', name: 'Breakfast', items: [{ food: 'Oats', kcal: 200 }] }] };
 
 before(async () => {
-  store = sqliteStore(':memory:');
-  await ensureOwner(store, { email: 'Owner@example.com', password: 'owner-password' });
+  store = fileStore(':memory:');
   server = createApp({ store });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -36,8 +36,13 @@ after(() => server.close());
 
 let owner, coachA, coachB, client, clientId, plans = {};
 test('owner adds coaches, who get their own logins and brands', async () => {
-  owner = browser();
-  await owner('login', { email: 'owner@example.com', password: 'owner-password' });
+  const setup = { email: 'Owner@example.com', password: 'owner-password' };
+  await browser()('login', setup, 503); // nobody can get in, or claim the app, before it is set up
+  assert.equal(await ensureOwner(store, { ...setup, password: 'short' }), false);
+  await ensureOwner(store, setup);
+  owner = await firstLogin(setup);
+  await ensureOwner(store, setup); // a restart with the same settings changes nothing
+  await owner('owner.coaches');
   const a = await owner('owner.addCoach', { brand: 'Alpha Fit', name: 'Ann', email: 'ann@example.com', color: '#112233' });
   const b = await owner('owner.addCoach', { brand: 'Alpha Fit', name: 'Bob', email: 'bob@example.com', color: '#445566' });
   assert.notEqual(a.slug, b.slug);
@@ -126,6 +131,12 @@ test('repeated wrong passwords are blocked, and passwords are not stored in the 
   for (let i = 0; i < 10; i++) await b('login', { email: 'bob@example.com', password: 'wrong' }, 401);
   await b('login', { email: 'bob@example.com', password: 'my-own-password' }, 429);
   assert.ok(!JSON.stringify(store.find('users')).includes('my-own-password'));
+});
+test('changing the owner password setting lets a locked-out owner back in', async () => {
+  await ensureOwner(store, { email: 'owner@example.com', password: 'a-new-password' });
+  await owner('owner.coaches', {}, 401);
+  owner = await firstLogin({ email: 'owner@example.com', password: 'a-new-password' });
+  assert.equal(store.find('users', { role: 'owner' }).length, 1);
 });
 test('pages, manifest and icon load', async () => {
   const get = (p) => fetch(base + p);

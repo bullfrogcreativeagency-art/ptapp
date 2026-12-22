@@ -8,26 +8,34 @@ One app, many coaches. Each coach has their own name, logo, colour and login pag
 | Coach | Create clients (name and email), write meal and workout plans, assign them, see logs, set branding. |
 | Client | See assigned plans, tick meals, log sets, steps, cardio and one weigh-in a week. |
 
-## Run it
+## Put it online with Cloudflare
 
-Needs Node 22.13 or newer. There is nothing to install.
+1. In the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages), open **Workers & Pages**, then **Create application**, then **GitHub**, and pick the `ptapp` repo.
+2. Name it `ptapp`, leave the build command empty, leave the deploy command as `npx wrangler deploy`, and choose **Save and Deploy**. The database is created for you.
+3. Open the new Worker, then **Settings**, then **Variables and Secrets**, then **Add**. Add two of type **Secret**, then choose **Deploy**:
+   - `OWNER_EMAIL`: the gym owner's email address
+   - `OWNER_PASSWORD`: a temporary password, 8 characters or more
+4. Open the Worker's `workers.dev` address and log in. You choose your own password straight away.
+5. Optional: to use your own domain, go to **Settings**, then **Domains & Routes**, then **Add**, then **Custom Domain**. Do this before sending links to clients.
 
-    OWNER_EMAIL=you@example.com OWNER_PASSWORD='choose-one' npm start    # http://localhost:3000
+After that, every change on the `main` branch goes live by itself.
+
+**Locked out as owner?** Change `OWNER_PASSWORD` to something new and deploy. That becomes your temporary password.
+
+**The data** lives in one SQLite Durable Object called `PtApp`. Do not rename or remove it in `wrangler.jsonc`, and do not delete the Worker: that deletes the data. Cloudflare keeps 30 days of history that a developer can restore from.
+
+**Cost:** the free plan covers 100,000 requests a day. If logging in ever shows Cloudflare error 1102, password checking has hit the free plan's processing limit, and Workers Paid (from $5 a month) fixes it.
+
+## Run it on your computer
+
+Needs Node 22.13 or newer.
+
+    npm install
+    npm run dev       # in Cloudflare's local runtime; put OWNER_EMAIL and OWNER_PASSWORD in a file called .dev.vars
     npm test
-    npm run sample && DATABASE_FILE=data/sample.db npm start             # with made-up people
-    npm run demo                                                         # one-page demo in dist/
+    npm run demo      # one-page demo with made-up people, in dist/
 
-## Put it online
-
-Any host that runs a Dockerfile with a persistent disk works. Mount the disk at `/data` and run one instance only.
-Serve it over HTTPS: production logins use secure cookies.
-
-| Setting | Meaning |
-|---|---|
-| `OWNER_EMAIL`, `OWNER_PASSWORD` | First start only: creates the gym owner's login. Leave the password out to have one printed in the log. |
-| `DATABASE_FILE` | Where the data lives. Back this file up. |
-| `TRUST_PROXY=1` | Set when the host puts one proxy in front, so login limits count real visitors. |
-| `PORT` | Defaults to 3000. |
+It also runs without Cloudflare: `OWNER_EMAIL=... OWNER_PASSWORD=... npm start`, or with the Dockerfile and a disk mounted at `/data`. Then `DATABASE_FILE`, `PORT` and `TRUST_PROXY=1` (behind one proxy) are the other settings. `npm run sample` makes a database of made-up people.
 
 ## Not in this version
 
@@ -37,4 +45,4 @@ Serve it over HTTPS: production logins use secure cookies.
 
 ## Where things are
 
-`src/core.js` holds every rule about who can see and change what. `src/schema.js` lists the data. `public/app.js` is the interface. The demo runs these same files in the browser.
+`src/core.js` holds every rule about who can see and change what. `src/schema.js` lists the data. `public/app.js` is the interface. `src/worker.js` runs it on Cloudflare and `server.js` on plain Node; both use `src/web.js`. The demo runs these same files in the browser.
