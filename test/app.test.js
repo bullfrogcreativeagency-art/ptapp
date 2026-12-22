@@ -22,7 +22,7 @@ async function firstLogin(c) {
   await b('changePassword', { current: c.password, next: 'my-own-password' });
   return b;
 }
-const workout = { name: 'Plan', notes: '', days: [{ id: 'a', name: 'Day A', exercises: [{ id: 'sq', name: 'Squat', sets: 3, reps: '5' }] }] };
+const workout = { name: 'Plan', notes: '', days: [{ id: 'a', name: 'Day A', weekdays: [0, 3], exercises: [{ id: 'sq', name: 'Squat', sets: 3, reps: '5' }] }] };
 const meal = { name: 'Food', notes: '', meals: [{ id: 'm1', name: 'Breakfast', items: [{ food: 'Oats', kcal: 200 }] }] };
 
 before(async () => {
@@ -61,14 +61,22 @@ test('client logs steps, cardio, meals, a workout and one weight per week', asyn
   await client('client.logCardio', { type: 'Run', minutes: 30, km: 5 });
   await client('client.logWeight', { kg: 80 }); await client('client.logWeight', { kg: 79.5 });
   await client('client.toggleMeal', { mealId: 'm1', done: true }); await client('client.toggleMeal', { mealId: 'm1', done: true });
-  await client('client.logWorkout', { dayId: 'a', sets: { sq: [{ kg: 60, reps: 5, done: true }, { kg: 60, reps: 5, done: false }] } });
-  await client('client.logWorkout', { dayId: 'a', sets: {} }, 400);
+  const lift = (sets, more) => ['client.logExercise', { dayId: 'a', exerciseId: 'sq', sets, ...more }];
+  await client('client.workoutNote', { dayId: 'a', notes: 'x' }, 400);
+  await client(...lift([{ kg: 55 }]));
+  await client(...lift([{ kg: 60, reps: 5, rest: 90 }, { kg: '62.5', reps: '', rest: '' }, { kg: '', reps: '', rest: '' }]));
+  await client('client.workoutNote', { dayId: 'a', notes: 'Good' });
+  await client(...lift([{ kg: 1 }], { exerciseId: 'nope' }), 404);
+  await client(...lift([{ kg: 1 }], { date: '2999-01-01' }), 400);
+  await client(...lift([{ rest: -1 }]), 400);
   await client('client.logSteps', { steps: 1, date: '2999-01-01' }, 400);
   await client('client.logSteps', { steps: -5 }, 400);
   const { record: r } = await coachA('coach.client', { id: clientId });
   assert.deepEqual(r.steps.map((s) => [s.date, s.steps]), [[today, 9000]]);
   assert.deepEqual(r.weights.map((w) => w.kg), [79.5]);
-  assert.equal(r.meals.length, 1); assert.equal(r.workouts[0].entries[0].sets.length, 1);
+  assert.equal(r.meals.length, 1); assert.equal(r.workouts.length, 1); assert.equal(r.workouts[0].notes, 'Good');
+  assert.deepEqual(r.workouts[0].entries[0].sets, [{ kg: 60, reps: 5, rest: 90 }, { kg: 62.5, reps: null, rest: null }]);
+  assert.deepEqual(r.workoutPlan.days[0].weekdays, [0, 3]);
   const [s] = (await coachA('coach.clients')).clients;
   assert.equal(s.cardio, 30); assert.equal(s.weighedIn, true);
 });
@@ -93,6 +101,8 @@ test('one client cannot delete another client\'s entries', async () => {
 test('bad links and logos are refused', async () => {
   const p = structuredClone(workout); p.days[0].exercises[0].video = 'javascript:alert(1)';
   await coachA('coach.savePlan', { kind: 'workout', plan: p }, 400);
+  const clash = structuredClone(workout); clash.days.push({ ...clash.days[0], id: 'b' });
+  await coachA('coach.savePlan', { kind: 'workout', plan: clash }, 400);
   await coachA('coach.saveBrand', { brand: 'A', color: '#112233', logo: 'data:image/svg+xml;base64,AAAA' }, 400);
   await coachA('coach.saveBrand', { brand: 'A', color: 'red;}' }, 400);
 });

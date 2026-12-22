@@ -113,8 +113,9 @@ export function createCore({ store, crypto, now = () => new Date() }) {
         .map(([k, l, max]) => [k, number(i[k], l, 0, max, { required: false }) ?? 0])),
     })),
   }));
-  const cleanDays = (v) => list(v, 'Workout days', 14).map((d) => ({
-    id: cleanId(d.id), name: text(d.name, 'Day name', 60),
+  const cleanDays = (v) => list(v, 'Workouts', 14).map((d) => ({
+    id: cleanId(d.id), name: text(d.name, 'Workout name', 60),
+    weekdays: [...new Set(list(d.weekdays, 'Weekdays', 7).map((x) => number(x, 'Weekday', 0, 6, { whole: true })))].sort(), // 0 is Monday
     exercises: list(d.exercises, 'Exercises in a day', 30).map((x) => {
       const video = text(x.video, 'Video link', 400, false);
       if (video && !/^https:\/\//i.test(video)) fail('Video links need to start with https://');
@@ -250,6 +251,8 @@ export function createCore({ store, crypto, now = () => new Date() }) {
       const [table, , field] = kindOf(b.kind);
       const row = { name: text(b.plan?.name, 'Plan name', 80), notes: text(b.plan?.notes, 'Notes', 2000, false), [field]: b.kind === 'meal' ? cleanMeals(b.plan.meals) : cleanDays(b.plan.days) };
       if (!row[field].length) fail(b.kind === 'meal' ? 'Add at least one meal.' : 'Add at least one workout day.');
+      const used = b.kind === 'workout' ? row.days.flatMap((d) => d.weekdays) : [];
+      if (new Set(used).size < used.length) fail('Each weekday can have one workout.');
       if (b.plan.id) { const id = ownPlan(u, b.kind, b.plan.id).id; store.update(table, id, row); return { id }; }
       return { id: store.insert(table, { ...row, coach_id: u.coach_id }) };
     },
@@ -274,6 +277,12 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     },
   };
 
+  function workoutFor(b, u) {
+    const plan = u.workout_plan_id && store.get('workout_plans', { id: u.workout_plan_id });
+    const day = plan?.days.find((d) => d.id === b.dayId) ?? fail('That workout is no longer in your plan.', 404);
+    const key = { client_id: u.id, date: dateOf(b), plan_id: plan.id, day_id: day.id };
+    return { day, key, log: store.get('workout_logs', key) };
+  }
   const LOGS = { steps: 'step_logs', cardio: 'cardio_logs', weights: 'weight_logs', workouts: 'workout_logs' };
   const client = {
     home: (b, u) => ({ record: clientRecord(u, todayOf(b)) }),
@@ -292,15 +301,23 @@ export function createCore({ store, crypto, now = () => new Date() }) {
       if (b.done) store.insert('meal_logs', key);
       return {};
     },
-    logWorkout(b, u) {
-      const plan = u.workout_plan_id && store.get('workout_plans', { id: u.workout_plan_id });
-      const day = plan?.days.find((d) => d.id === b.dayId) ?? fail('That workout is no longer in your plan.', 404);
-      const entries = day.exercises.map((x) => ({
-        id: x.id, name: x.name,
-        sets: list(b.sets?.[x.id], 'Sets', 20).filter((s) => s?.done).map((s) => ({ kg: number(s.kg, 'Weight lifted', 0, 1000, { required: false }), reps: number(s.reps, 'Reps', 0, 1000, { whole: true, required: false }) })),
-      })).filter((e) => e.sets.length);
-      if (!entries.length) fail('Tick at least one set before you finish.');
-      store.insert('workout_logs', { client_id: u.id, date: dateOf(b), plan_id: plan.id, day_id: day.id, day_name: day.name, entries, notes: text(b.notes, 'Notes', 1000, false) });
+    // Saves one exercise. All exercises done from the same workout on the same date share one entry.
+    logExercise(b, u) {
+      const { day, key, log } = workoutFor(b, u), x = day.exercises.find((e) => e.id === b.exerciseId) ?? fail('That exercise is no longer in your plan.', 404);
+      const sets = list(b.sets, 'Sets', 20).map((s) => ({
+        kg: number(s?.kg, 'Weight lifted', 0, 1000, { required: false }), reps: number(s?.reps, 'Reps', 0, 1000, { whole: true, required: false }), rest: number(s?.rest, 'Rest', 0, 3600, { whole: true, required: false }),
+      }));
+      while (sets.length && Object.values(sets.at(-1)).every((v) => v == null)) sets.pop();
+      const order = day.exercises.map((e) => e.id), entries = (log?.entries ?? []).filter((e) => e.id !== x.id);
+      if (sets.length) entries.push({ id: x.id, name: x.name, sets });
+      entries.sort((p, q) => order.indexOf(p.id) - order.indexOf(q.id));
+      if (!log) { if (entries.length) store.insert('workout_logs', { ...key, day_name: day.name, entries, notes: '' }); } else if (entries.length) store.update('workout_logs', log.id, { entries }); else store.remove('workout_logs', { id: log.id });
+      return {};
+    },
+    workoutNote(b, u) {
+      const { log } = workoutFor(b, u);
+      if (!log) fail('Log an exercise first.');
+      store.update('workout_logs', log.id, { notes: text(b.notes, 'Notes', 1000, false) });
       return {};
     },
     deleteLog(b, u) {

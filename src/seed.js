@@ -26,12 +26,14 @@ export function seed(store, { pass, today }) {
     { id: 'v2', name: 'Lunch', time: '13:00', items: [food('Lentil soup', '400 g', 240, 14, 36, 4), food('Feta', '50 g', 132, 7, 2, 11)] },
     { id: 'v3', name: 'Dinner', time: '19:00', items: [food('Tofu, firm', '200 g', 288, 34, 6, 17), food('Egg noodles, cooked', '200 g', 276, 9, 50, 4), food('Stir-fry veg', '200 g', 70, 5, 10, 1)] },
   ] });
+  // The sample week is built around today, so there is always a workout to open.
+  const dow = (new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7, on = (n) => [(dow + n + 7) % 7];
   const upperLower = store.insert('workout_plans', { coach_id: north, name: 'Three-day strength', notes: 'Leave two reps in the tank on every set. Add weight when all sets feel easy.', days: [
-    { id: 'lower', name: 'Lower body', exercises: [ex('squat', 'Back squat', 4, '6', '2 min', 'Chest up, knees over toes'), ex('rdl', 'Romanian deadlift', 3, '8', '90 sec'), ex('lunge', 'Walking lunge', 3, '10 each leg', '60 sec'), ex('plank', 'Plank', 3, '45 sec', '45 sec')] },
-    { id: 'upper', name: 'Upper body', exercises: [ex('bench', 'Bench press', 4, '6', '2 min', 'Shoulder blades pinned back'), ex('row', 'Bent-over row', 4, '8', '90 sec'), ex('press', 'Shoulder press', 3, '8', '90 sec'), ex('pulldown', 'Lat pulldown', 3, '10', '60 sec')] },
-    { id: 'full', name: 'Full body', exercises: [ex('dead', 'Deadlift', 3, '5', '2 min', 'Reset each rep'), ex('incline', 'Incline dumbbell press', 3, '10', '90 sec'), ex('split', 'Split squat', 3, '8 each leg', '60 sec')] },
+    { id: 'lower', name: 'Lower body', weekdays: on(-2), exercises: [ex('squat', 'Back squat', 4, '6', '2 min', 'Chest up, knees over toes'), ex('rdl', 'Romanian deadlift', 3, '8', '90 sec'), ex('lunge', 'Walking lunge', 3, '10 each leg', '60 sec'), ex('plank', 'Plank', 3, '45 sec', '45 sec')] },
+    { id: 'upper', name: 'Upper body', weekdays: on(0), exercises: [ex('bench', 'Bench press', 4, '6', '2 min', 'Shoulder blades pinned back'), ex('fly', 'Cable fly', 3, '12', '60 sec', 'Slow on the way back'), ex('row', 'Bent-over row', 4, '8', '90 sec'), ex('press', 'Shoulder press', 3, '8', '90 sec'), ex('pulldown', 'Lat pulldown', 3, '10', '60 sec')] },
+    { id: 'full', name: 'Full body', weekdays: on(2), exercises: [ex('dead', 'Deadlift', 3, '5', '2 min', 'Reset each rep'), ex('incline', 'Incline dumbbell press', 3, '10', '90 sec'), ex('split', 'Split squat', 3, '8 each leg', '60 sec')] },
   ] });
-  const tidePlan = store.insert('workout_plans', { coach_id: tide, name: 'Mobility and core', notes: '', days: [{ id: 'flow', name: 'Morning flow', exercises: [ex('goblet', 'Goblet squat', 3, '12', '60 sec'), ex('dog', 'Bird dog', 3, '8 each side', '30 sec')] }] });
+  const tidePlan = store.insert('workout_plans', { coach_id: tide, name: 'Mobility and core', notes: '', days: [{ id: 'flow', name: 'Morning flow', weekdays: [0, 2, 4], exercises: [ex('goblet', 'Goblet squat', 3, '12', '60 sec'), ex('dog', 'Bird dog', 3, '8 each side', '30 sec')] }] });
 
   const wk = mondayOf(today);
   const person = (coach_id, name, email, o, start, weekly, stepBase, weighedIn) => {
@@ -50,10 +52,10 @@ export function seed(store, { pass, today }) {
   person(north, 'Priya Nair', 'priya@example.com', { workout_plan_id: upperLower }, 66.2, -0.2, 8300, true);
   person(tide, 'Callum Reid', 'callum@example.com', { workout_plan_id: tidePlan, step_goal: 8000 }, 91.3, -0.4, 5200, true);
 
-  const sets = (kg, reps, k) => Array.from({ length: k }, () => ({ kg, reps }));
+  const sets = (kg, reps, k) => Array.from({ length: k }, (_, i) => ({ kg, reps, rest: 90 + i * 10 }));
   [[9, 'lower', 'Lower body', [['squat', 'Back squat', sets(60, 6, 4)], ['rdl', 'Romanian deadlift', sets(50, 8, 3)]]],
     [7, 'upper', 'Upper body', [['bench', 'Bench press', sets(37.5, 6, 4)], ['row', 'Bent-over row', sets(35, 8, 4)]]],
-    [4, 'full', 'Full body', [['dead', 'Deadlift', sets(80, 5, 3)], ['incline', 'Incline dumbbell press', sets(14, 10, 3)]]],
+    [5, 'full', 'Full body', [['dead', 'Deadlift', sets(80, 5, 3)], ['incline', 'Incline dumbbell press', sets(14, 10, 3)]]],
     [2, 'lower', 'Lower body', [['squat', 'Back squat', sets(62.5, 6, 4)], ['rdl', 'Romanian deadlift', sets(52.5, 8, 3)]]],
   ].forEach(([d, day_id, day_name, e], i) => store.insert('workout_logs', { client_id: sam, date: addDays(today, -d), plan_id: upperLower, day_id, day_name, entries: e.map(([id, name, s]) => ({ id, name, sets: s })), notes: i === 3 ? 'Squats felt solid, knee was fine.' : '' }));
   for (const m of ['breakfast', 'lunch']) store.insert('meal_logs', { client_id: sam, date: today, plan_id: lean, meal_id: m });
