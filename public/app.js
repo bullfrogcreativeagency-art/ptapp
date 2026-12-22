@@ -10,7 +10,7 @@ const call = window.PT_API ?? (async (op, body) => {
 const api = (op, body = {}) => call(op, { today: today(), ...body });
 
 // Shown on the login page, to tell which version is live. Raise it with each release, here and in package.json.
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 
 /* ---------- small helpers ---------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -223,6 +223,19 @@ const drafts = {
 };
 const readSets = () => [...document.querySelectorAll('#dlg [data-set]')].map((r) => Object.fromEntries([...r.querySelectorAll('input')].map((i) => [i.dataset.k, i.value])));
 
+// The day's macros: what the ticked meals add up to, against everything planned for the day.
+let M = null; // the meals on screen: { date, list, eaten(meal), later }
+const MACROS = [['protein', 'Protein'], ['carbs', 'Carbs'], ['fat', 'Fat']];
+function daySoFar(p) {
+  const all = M.list.flatMap((m) => m.items), had = M.list.filter(M.eaten).flatMap((m) => m.items), sum = (a, k) => Math.round(total(a, k)), part = (k) => { const goal = total(all, k); return goal ? Math.min(100, (total(had, k) / goal) * 100) : 0; };
+  const kcal = sum(all, 'kcal'), eaten = sum(had, 'kcal'), count = M.list.filter(M.eaten).length, day = `${nice(M.date)}${p.name ? `, ${esc(p.name)}` : ''}`;
+  if (!kcal && !MACROS.some(([k]) => sum(all, k))) return `<section class="macros"><p class="dim">${day}</p><h2>${count} of ${plural(M.list.length, 'meal')} eaten</h2></section>`;
+  const left = kcal - eaten;
+  return `<section class="macros"><p class="dim">${day}</p><div class="dial"><div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52"/><circle class="fill" cx="60" cy="60" r="52" pathLength="100" data-part="kcal" data-v="${part('kcal')}" style="--v:${part('kcal')}"/></svg><p><strong>${n(M.later ? kcal : eaten)}</strong><small>${M.later ? 'kcal' : `of ${n(kcal)} kcal`}</small></p></div>
+      <div>${M.later ? `<h2>${plural(M.list.length, 'meal')} planned</h2>` : `<h2>${left > 0 ? `${n(left)} kcal to go` : 'Target reached'}</h2><p class="dim">${count} of ${plural(M.list.length, 'meal')} eaten</p>`}</div></div>
+    <ul class="bars">${MACROS.map(([k, l]) => { const goal = sum(all, k), got = sum(had, k); return `<li><strong>${l}</strong>${M.later ? `<span class="num">${n(goal)} g</span>` : `<span class="num">${n(got)} <small>of ${n(goal)} g</small></span><div class="meter"><i data-part="${k}" data-v="${part(k)}" style="width:${part(k)}%"></i></div><small>${goal > got ? `${n(goal - got)} g to go` : 'Done'}</small>`}</li>`; }).join('')}</ul></section>`;
+}
+
 // The workout under way: every exercise to tap and log, then a button to complete it.
 function workoutScreen(day, idx, date, log, item) {
   const left = day.exercises.filter((x) => !log?.entries.some((e) => e.id === x.id)).length, size = day.exercises.length, done = log && log.done !== 0, later = date > today();
@@ -267,9 +280,11 @@ const screens = {
   async meals(arg) {
     const t = today(), date = /^\d{4}-\d\d-\d\d$/.test(arg ?? '') ? arg : t, { record: r } = await api('client.home'), p = planAt(r.mealPlans, date), list = mealsOn(p, weekday(date));
     const strip = weekStrip('meals', date, (d) => { const m = mealsOn(p, weekday(d)), k = m.filter((x) => ate(r, x, d)).length; return { on: !!m.length, done: !!m.length && k === m.length, text: m.length ? `${k}/${m.length}` : '–', label: m.length ? `${k} of ${plural(m.length, 'meal')} eaten` : 'no meals planned' }; });
-    const head = (m) => { const inner = `<span><h3>${esc(m.name)}</h3><span class="dim">${esc(m.time)}</span></span><span class="num">${n(total(m.items, 'kcal'))} kcal</span>`, done = ate(r, m, date); return date > t ? `<div class="between">${inner}</div>` : `<button class="tick" data-do="meal" data-id="${esc(m.id)}" data-date="${date}" aria-pressed="${done}"><span class="box">${TICK}</span>${inner}</button>`; };
-    return ['meals', strip, !p?.meals.length ? '<p class="empty">Your coach has not added a meal plan yet.</p>' : `<div class="stackd"><div><p class="dim">${nice(date)}${p.name ? `, ${esc(p.name)}` : ''}</p><h2>${list.length ? `${n(total(list.flatMap((m) => m.items), 'kcal'))} kcal` : 'No meals planned'}</h2>${list.length ? `<p>${macros(list.flatMap((m) => m.items)).replace(/^.*? kcal, /, '')}</p>` : ''}</div>
-      ${list.map((m) => `<section>${head(m)}<ul class="lines" style="margin-top:8px">${m.items.map((i) => `<li class="between"><span>${esc(i.food)}<br><span class="dim">${esc(i.amount)}</span></span><span class="num dim">${n(i.kcal)} kcal</span></li>`).join('')}</ul></section>`).join('')}${p.notes ? `<p class="notes dim">${esc(p.notes)}</p>` : ''}</div>`];
+    M = { date, list, eaten: (m) => ate(r, m, date), later: date > t };
+    const block = (m) => { const done = M.eaten(m), kcal = total(m.items, 'kcal'); return `<section class="meal ${done ? 'eaten' : ''}">${M.later ? '' : `<button class="check" data-do="meal" data-id="${esc(m.id)}" aria-pressed="${done}" aria-label="${esc(m.name)} eaten"><span class="box">${TICK}</span></button>`}
+      <button class="go" data-do="openMeal" data-id="${esc(m.id)}"><span class="grow">${m.time ? `<span class="dim">${esc(m.time)}</span>` : ''}<h3>${esc(m.name)}</h3></span>${kcal ? `<span class="num dim">${n(Math.round(kcal))} kcal</span>` : ''}${NEXT}</button></section>`; };
+    return ['meals', strip, !p?.meals.length ? '<p class="empty">Your coach has not added a meal plan yet.</p>' : !list.length ? `<section class="empty"><h2>No meals planned</h2><p>${nice(date)}. Your coach has not set any meals for this day.</p></section>`
+      : `<div class="stackd">${daySoFar(p)}<div class="meals">${list.map(block).join('')}</div>${p.notes ? `<section><h2>From your coach</h2><p class="notes">${esc(p.notes)}</p></section>` : ''}</div>`];
   },
   async weight() {
     const { record: r } = await api('client.home'), w = r.weights, last = w.at(-1), weighed = last?.week === monday(today()), diff = w.length > 1 ? last.kg - w[0].kg : 0, goal = r.goals.kg;
@@ -466,7 +481,26 @@ const act = {
   close: () => dlg.close(),
   async yes() { await onYes(); dlg.close(); },
   async copy() { try { await navigator.clipboard.writeText($('#msg').textContent); toast('Copied'); } catch { getSelection().selectAllChildren($('#msg')); toast('Press copy on your keyboard'); } },
-  async meal(b) { const done = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', done); try { await Promise.all([new Promise((ok) => setTimeout(ok, 320)), api('client.toggleMeal', { mealId: b.dataset.id, date: b.dataset.date, done })]); } catch (e) { b.setAttribute('aria-pressed', !done); throw e; } render({ keep: true }); },
+  // Ticks a meal on or off, then moves the day's totals from where they were.
+  async meal(b) {
+    const id = b.dataset.id, done = !M.eaten(M.list.find((m) => m.id === id)), box = $(`.check[data-id="${CSS.escape(id)}"]`), was = Object.fromEntries([...document.querySelectorAll('[data-part]')].map((e) => [e.dataset.part, e.dataset.v]));
+    if (dlg.open) dlg.close();
+    box.setAttribute('aria-pressed', done);
+    try { await Promise.all([new Promise((ok) => setTimeout(ok, 320)), api('client.toggleMeal', { mealId: id, date: M.date, done })]); } catch (e) { box.setAttribute('aria-pressed', !done); throw e; }
+    await render({ keep: true });
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    for (const e of document.querySelectorAll('[data-part]')) {
+      const [from, to] = [was[e.dataset.part] ?? 0, e.dataset.v];
+      e.animate(e.dataset.part === 'kcal' ? [{ strokeDashoffset: 100 - from }, { strokeDashoffset: 100 - to }] : [{ width: `${from}%` }, { width: `${to}%` }], { duration: 700, easing: 'cubic-bezier(.22, .8, .26, 1)' });
+    }
+  },
+  openMeal(b) {
+    const m = M.list.find((x) => x.id === b.dataset.id), done = M.eaten(m), facts = [['kcal', 'kcal', ''], ...MACROS.map(([k, l]) => [k, l, ' g'])].filter(() => m.items.some((i) => i.kcal || i.protein || i.carbs || i.fat));
+    open(`<div class="between"><div>${m.time ? `<p class="dim">${esc(m.time)}</p>` : ''}<h2 id="dlg-title" style="margin:0">${esc(m.name)}</h2></div><button class="x" data-do="close" aria-label="Close">×</button></div>
+      ${facts.length ? `<dl class="tiles">${facts.map(([k, l, u]) => `<div><dt>${l}</dt><dd>${n(Math.round(total(m.items, k)))}${u}</dd></div>`).join('')}</dl>` : ''}
+      <h3 style="margin-top:22px">Ingredients</h3><ul class="lines" style="margin-top:10px">${m.items.map((i) => `<li class="between"><span>${esc(i.food)}${i.amount ? `<br><span class="dim">${esc(i.amount)}</span>` : ''}</span>${i.kcal ? `<span class="num dim">${n(Math.round(i.kcal))} kcal</span>` : ''}</li>`).join('')}</ul>
+      ${M.later ? '' : `<button class="btn ${done ? 'plain' : ''}" style="width:100%;margin-top:22px" data-do="meal" data-id="${esc(m.id)}">${done ? 'Mark as not eaten' : 'Mark as eaten'}</button>`}`);
+  },
   exercise(b) {
     const x = W.day.exercises.find((e) => e.id === b.dataset.id), same = (w) => w.date === W.date && w.day_id === W.day.id;
     const saved = W.r.workouts.find(same)?.entries.find((e) => e.id === x.id), past = W.r.workouts.filter((w) => w.date < W.date && sameLift(w, x)?.sets.length).at(-1), last = past && sameLift(past, x), alike = (last?.unit ?? '') === (x.unit ?? '') ? last?.sets ?? [] : [];

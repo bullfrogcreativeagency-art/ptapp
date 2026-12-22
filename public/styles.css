@@ -33,12 +33,12 @@ fieldset { border: 0; margin: 0; padding: 0 }
 button, input, select, textarea { font: inherit; color: inherit }
 button { cursor: pointer; background: none; border: 0; padding: 0; text-align: inherit }
 button:disabled, fieldset:disabled .btn { opacity: .5; cursor: default }
-.btn, .x, .arrow, .link, .go, .tick, .out, .cal a, .days a, .wdays button, .tabs a, .top nav a, .box, .fold summary { transition: transform .22s var(--ease), box-shadow .3s var(--ease), background-color .22s, border-color .22s, color .22s, opacity .22s }
+.btn, .x, .arrow, .link, .go, .out, .cal a, .days a, .wdays button, .tabs a, .top nav a, .box, .check, .fold summary { transition: transform .22s var(--ease), box-shadow .3s var(--ease), background-color .22s, border-color .22s, color .22s, opacity .22s }
 .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 22px; border-radius: 14px; background: var(--brand); color: var(--on); font-weight: 600; letter-spacing: -.005em; text-decoration: none; box-shadow: 0 1px 2px var(--sh2), 0 8px 20px color-mix(in srgb, var(--brand) 26%, transparent), inset 0 1px 0 rgb(255 255 255 / .18) }
 .btn.plain { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px var(--sh2), inset 0 0 0 1px var(--edge) }
 .btn.small { min-height: 44px; padding: 0 16px; font-size: 15px; border-radius: 12px }
 .btn:active, .x:active, .arrow:active, .cal a:active, .days a:active, .wdays button:active, .tabs a:active, .top nav a:active { transform: scale(.955); transition-duration: .08s }
-.go:active, .tick:active { transform: scale(.985); transition-duration: .08s }
+.go:active, .check:active { transform: scale(.985); transition-duration: .08s }
 .btn:active { box-shadow: 0 1px 2px var(--sh2) }
 .link { min-height: 44px; font-weight: 600; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 4px }
 .bad { color: var(--bad) }
@@ -116,6 +116,37 @@ section.empty { background: var(--card) }
 .hero .meter { background: rgb(255 255 255 / .2); margin: 14px 0 0 }
 .hero .meter i { background: #fff }
 
+/* Client: meals */
+.macros { display: grid; gap: 14px }
+.dial { display: flex; align-items: center; gap: 20px }
+.dial h2 { margin: 0 0 4px; font-size: 24px; letter-spacing: -.02em; line-height: 1.15 }
+.ring { position: relative; flex: none; width: 118px; height: 118px }
+.ring svg { width: 100%; height: 100%; rotate: -90deg }
+.ring circle { fill: none; stroke: var(--soft); stroke-width: 11 }
+.ring .fill { stroke: var(--mark); stroke-linecap: round; stroke-dasharray: 100 100; stroke-dashoffset: calc(100 - var(--v)) }
+.ring .fill[data-v="0"] { stroke: none }
+.ring p { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; line-height: 1.2; font-variant-numeric: tabular-nums }
+.ring strong { font-size: 24px; font-weight: 600; letter-spacing: -.03em }
+.ring small { font-size: 12px; color: var(--dim) }
+.bars small { font-size: 13px; color: var(--dim) }
+.bars { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px }
+.bars li { display: grid; gap: 2px; font-size: 15px }
+.bars .num { font-size: 18px; font-weight: 600; letter-spacing: -.02em }
+.bars .num small { font-weight: 450; letter-spacing: 0 }
+.bars .meter { height: 7px; margin-block: 5px 3px }
+.meals { display: grid; gap: 12px }
+.app main .meal { display: flex; align-items: center; padding: 6px 16px 6px 6px; border-radius: 20px }
+.check { flex: none; display: grid; place-items: center; width: 60px; height: 64px; border-radius: 14px }
+.check .box { width: 34px; height: 34px; border-radius: 50% }
+.meal .go { min-height: 68px; padding-left: 4px }
+.app main .meal > .go:first-child { padding-left: 14px }
+.meal h3 { font-size: 19px; letter-spacing: -.015em; transition: color .3s }
+.eaten h3 { color: var(--dim) }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 16px }
+.tiles div { background: var(--soft); border-radius: 14px; padding: 11px 6px; text-align: center }
+.tiles dt { font-size: 13px; color: var(--dim) }
+.tiles dd { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums }
+
 /* Client: steps */
 .steps { overflow: hidden }
 .big { font-size: clamp(56px, 11vw, 84px); line-height: .95; font-weight: 600; letter-spacing: -.045em; font-variant-numeric: tabular-nums }
@@ -137,7 +168,6 @@ h2 small, h3 small { font-weight: 450; font-size: .86em; color: var(--dim) }
 .lines > li + li { border-top: 1px solid var(--line) }
 .lines > li:first-child { padding-top: 2px }
 .lines > li:last-child { padding-bottom: 0 }
-.tick { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 13px; align-items: center; width: 100%; min-height: 48px; border-radius: 12px }
 .box { width: 30px; height: 30px; border-radius: 10px; box-shadow: inset 0 0 0 1.5px light-dark(#8f929b, #6d7178); display: grid; place-items: center }
 .box svg { width: 19px }
 .box path { stroke-dasharray: 20; stroke-dashoffset: 20; transition: stroke-dashoffset .28s .06s var(--ease) }
@@ -295,6 +325,10 @@ body.app { background: light-dark(#e6e6ea, #060708) }
 .enter .stackd > :nth-child(n+4) { animation-delay: .18s }
 .enter .week i, .enter .bar-mark { animation: grow .7s .15s var(--ease) backwards }
 .enter .meter i { animation: widen .8s .2s var(--ease) backwards }
+@keyframes fill { from { stroke-dashoffset: 100 } }
+.enter .ring .fill { animation: fill .9s .2s var(--ease) backwards }
+.enter .meals > * { animation: rise .5s var(--ease) backwards }
+.enter .meals > :nth-child(2) { animation-delay: .06s } .enter .meals > :nth-child(3) { animation-delay: .12s } .enter .meals > :nth-child(n+4) { animation-delay: .18s }
 .enter .line-mark { stroke-dasharray: 1; animation: draw 1s .15s var(--ease) backwards }
 .bar-mark { transform-box: fill-box; transform-origin: bottom }
 
