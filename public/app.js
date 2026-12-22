@@ -10,7 +10,7 @@ const call = window.PT_API ?? (async (op, body) => {
 const api = (op, body = {}) => call(op, { today: today(), ...body });
 
 // Shown on the login page, to tell which version is live. Raise it with each release, here and in package.json.
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 
 /* ---------- small helpers ---------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -44,13 +44,23 @@ const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const lum = (h) => { const [r, g, b] = rgb(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 const mix = (a, b, t) => { const A = rgb(a), B = rgb(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
-const readable = (c, bg, toward) => { for (let t = 0; t <= 1; t += 0.1) { const m = mix(c, toward, t); if (contrast(m, bg) >= 3) return m; } return toward; };
+const readable = (c, bg, toward, min = 3) => { for (let t = 0; t <= 1; t += 0.1) { const m = mix(c, toward, t); if (contrast(m, bg) >= min) return m; } return toward; };
 function paint(b) {
   const c = b?.color ?? '#22252b', s = document.documentElement.style;
-  s.setProperty('--brand', c);
-  s.setProperty('--on', contrast(c, '#ffffff') >= contrast(c, '#111111') ? '#ffffff' : '#111111');
+  // On a dark screen a black brand turns white and other dark colours lift a little, so buttons still stand out.
+  const card = '#191b20', grey = Math.max(...rgb(c)) - Math.min(...rgb(c)) < 24;
+  const night = grey && contrast(c, card) < 2 ? '#f1f2f4' : readable(c, card, '#ffffff', 2);
+  const on = (x) => (contrast(x, '#ffffff') >= contrast(x, '#111111') ? '#ffffff' : '#111111');
+  s.setProperty('--brand', `light-dark(${c}, ${night})`);
+  s.setProperty('--on', `light-dark(${on(c)}, ${on(night)})`);
+  // The header is a dark shade of the brand colour, always dark enough for white text.
+  let deep = c; for (let t = 0.4; t <= 1; t += 0.05) { deep = mix(c, '#0c0d10', t); if (contrast(deep, '#ffffff') >= 9) break; }
+  s.setProperty('--deep', deep); s.setProperty('--deeper', mix(deep, '#08090b', 0.5));
+  let glow = c; for (let t = 0.12; contrast(glow, '#ffffff') < 4.6 && t <= 1; t += 0.04) glow = mix(c, deep, t);
+  s.setProperty('--glow', glow);
+  $('meta[name=theme-color]')?.setAttribute('content', deep);
   // Charts and focus rings use the brand colour, shifted only as far as needed to stay visible.
-  s.setProperty('--mark', `light-dark(${readable(c, '#f1f1ef', '#111111')}, ${readable(c, '#1e2023', '#ffffff')})`);
+  s.setProperty('--mark', `light-dark(${readable(c, '#f4f4f6', '#111111')}, ${readable(c, '#202327', '#ffffff')})`);
   if (!window.PT_API) document.title = b?.brand ?? 'Coaching app';
 }
 
@@ -72,12 +82,24 @@ let toastTimer;
 function toast(m) { $('#toast').textContent = m; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#toast').textContent = ''; }, 3500); }
 const badge = (b) => (b?.logo ? `<img src="${esc(b.logo)}" alt="">` : `<b aria-hidden="true">${esc((b?.brand ?? 'G')[0].toUpperCase())}</b>`);
 
+// Screens animate in when you arrive on them, not when they refresh after a save.
+let settle, tabAt = null;
+function arrive(yes) {
+  const el = $('#app'); clearTimeout(settle); el.classList.remove('enter');
+  if (yes) { void el.offsetWidth; el.classList.add('enter'); settle = setTimeout(() => el.classList.remove('enter'), 1500); }
+}
+function slidePill(role, i) {
+  const from = tabAt?.role === role ? tabAt.i : i, pill = $('.pill'); tabAt = { role, i };
+  if (pill && from !== i && !matchMedia('(prefers-reduced-motion: reduce)').matches) pill.animate([{ transform: `translateX(${from * 100}%)` }, { transform: `translateX(${i * 100}%)` }], { duration: 420, easing: 'cubic-bezier(.22, .8, .26, 1)' });
+}
+
 function shell(hero, body, active) {
   document.body.classList.toggle('app', S.user.role === 'client'); // clients get the phone layout at every width
   $('#app').innerHTML = `<header class="top"><div class="in"><div class="bar">
     <div class="name">${badge(S.brand)}<span>${esc(S.brand?.brand ?? 'Gym owner')}</span></div>
-    <nav aria-label="Main">${NAV[S.user.role].map(([h, l, i]) => `<a href="#${h}" ${h === active ? 'aria-current="page"' : ''}>${i}${l}</a>`).join('')}</nav>
+    <nav aria-label="Main"><i class="pill" style="--i:${Math.max(0, NAV[S.user.role].findIndex(([h]) => h === active))}"></i>${NAV[S.user.role].map(([h, l, i]) => `<a href="#${h}" ${h === active ? 'aria-current="page"' : ''}>${i}${l}</a>`).join('')}</nav>
     ${S.user.role === 'client' ? '' : '<button class="out" data-do="logout">Log out</button>'}</div>${hero}</div></header><main><div class="in">${body}</div></main>`;
+  slidePill(S.user.role, Math.max(0, NAV[S.user.role].findIndex(([h]) => h === active)));
   drawCharts();
 }
 const title = (h, p = '') => `<div class="hero"><h1>${h}</h1>${p ? `<p>${p}</p>` : ''}</div>`;
@@ -120,9 +142,9 @@ function drawChart(el) {
   const labels = data.map((d, i) => ((data.length - 1 - i) % every ? '' : `<text x="${x(i)}" y="${H - 4}" text-anchor="${type === 'line' && i === data.length - 1 && i ? 'end' : 'middle'}">${esc(d.l)}</text>`)).join('');
   const bw = Math.min(26, slot - 2);
   const marks = type === 'line'
-    ? `<polyline fill="none" stroke="var(--mark)" stroke-width="2" stroke-linejoin="round" points="${data.map((d, i) => `${x(i)},${y(d.v)}`).join(' ')}"/>${data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d.v)}" r="4.5" fill="var(--mark)" stroke="var(--bg)" stroke-width="2"/>`).join('')}`
-    : data.map((d, i) => { const h = y(0) - y(d.v), r = Math.min(4, h, bw / 2); return h > 0 ? `<path fill="var(--mark)" d="M${x(i) - bw / 2} ${y(0)}v${-(h - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${h - r}z"/>` : ''; }).join('');
-  const aim = goal ? `<line x1="${L}" x2="${W - R}" y1="${y(goal)}" y2="${y(goal)}" stroke="var(--ink)" stroke-dasharray="5 4"/><text x="${W - R}" y="${y(goal) - 7}" text-anchor="end" style="fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px">Goal ${n(goal)}</text>` : '';
+    ? `<polyline class="line-mark" pathLength="1" fill="none" stroke="var(--mark)" stroke-width="2" stroke-linejoin="round" points="${data.map((d, i) => `${x(i)},${y(d.v)}`).join(' ')}"/>${data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d.v)}" r="4.5" fill="var(--mark)" stroke="var(--card)" stroke-width="2"/>`).join('')}`
+    : data.map((d, i) => { const h = y(0) - y(d.v), r = Math.min(4, h, bw / 2); return h > 0 ? `<path class="bar-mark" fill="var(--mark)" d="M${x(i) - bw / 2} ${y(0)}v${-(h - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${h - r}z"/>` : ''; }).join('');
+  const aim = goal ? `<line x1="${L}" x2="${W - R}" y1="${y(goal)}" y2="${y(goal)}" stroke="var(--ink)" stroke-dasharray="5 4"/><text x="${W - R}" y="${y(goal) - 7}" text-anchor="end" style="fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:4px">Goal ${n(goal)}</text>` : '';
   el.innerHTML = `<svg aria-hidden="true">${grid}${marks}${aim}${labels}</svg><div class="tip" hidden></div>`;
   const tip = $('.tip', el);
   el.onpointermove = el.onpointerdown = (e) => {
@@ -255,10 +277,10 @@ const screens = {
   },
   async branding() {
     const b = S.brand, link = window.PT_API ? `your-domain/p/${b.slug}` : `${location.origin}/p/${b.slug}`;
-    return ['clients', title('Make it yours', 'Your clients see this name, logo and colour everywhere in the app.'), `<div class="cols"><form data-form="brand"><label>Business name<input id="brand" name="brand" maxlength="60" required value="${esc(b.brand)}"></label><label>Tagline <small>shown on the login screen</small><input id="tagline" name="tagline" maxlength="80" value="${esc(b.tagline)}"></label>
+    return ['clients', title('Make it yours', 'Your clients see this name, logo and colour everywhere in the app.'), `<div class="cols"><form class="panel" data-form="brand"><label>Business name<input id="brand" name="brand" maxlength="60" required value="${esc(b.brand)}"></label><label>Tagline <small>shown on the login screen</small><input id="tagline" name="tagline" maxlength="80" value="${esc(b.tagline)}"></label>
       <label>Brand colour<input id="color" name="color" type="color" value="${esc(b.color)}"></label><label>Logo <small>a square image works best</small><input id="logo" name="logo" type="file" accept="image/*"></label>${b.logo ? '<label class="row"><input id="nologo" name="nologo" type="checkbox" style="width:22px;min-height:22px;margin:0"> Remove the current logo</label>' : ''}
       <p class="err" role="alert"></p><div class="row"><button class="btn">Save branding</button></div></form>
-      <section class="panel"><h2>Your clients' login page</h2><p class="cred" style="background:var(--bg)">${esc(link)}</p><p style="margin-top:12px">Clients open this on their phone and choose “Add to Home Screen” to keep it like an app.</p></section></div>`];
+      <section class="panel"><h2>Your clients' login page</h2><p class="cred" >${esc(link)}</p><p style="margin-top:12px">Clients open this on their phone and choose “Add to Home Screen” to keep it like an app.</p></section></div>`];
   },
 
   /* ---------- gym owner ---------- */
@@ -321,8 +343,7 @@ const touch = () => { if (draft) edits.set(draft.key, draft); };
 async function render({ keep = false } = {}) {
   const mine = ++view;
   paint(S.brand);
-  if (!S.user) return loginScreen();
-  if (S.user.mustChange) return firstPassword();
+  if (!S.user || S.user.mustChange) { tabAt = null; if (S.user) firstPassword(); else loginScreen(); return arrive(true); }
   const home = NAV[S.user.role][0][0], hash = location.hash.slice(1) || home;
   const m = /^(client|workout|meals)-(.+)$/.exec(hash), name = hash === 'branding' || NAV[S.user.role].some(([h]) => h === hash) ? hash : m?.[1];
   const ok = NAV[S.user.role].some(([h]) => h === name) || (S.user.role === 'coach' && (m?.[1] === 'client' || name === 'branding'));
@@ -331,7 +352,8 @@ async function render({ keep = false } = {}) {
     const [active, hero, body] = await screens[name](m && name === m[1] ? m[2] : undefined);
     if (mine !== view) return;
     shell(hero, body, active);
-    if (!keep) scrollTo(0, 0);
+    arrive(!keep);
+    if (!keep) scrollTo({ top: 0, behavior: 'instant' });
   } catch (e) {
     if (mine !== view) return;
     if (e.status === 401) { S.user = null; return render(); }
@@ -366,7 +388,7 @@ const act = {
   close: () => dlg.close(),
   async yes() { await onYes(); dlg.close(); },
   async copy() { try { await navigator.clipboard.writeText($('#msg').textContent); toast('Copied'); } catch { getSelection().selectAllChildren($('#msg')); toast('Press copy on your keyboard'); } },
-  async meal(b) { const done = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', done); try { await api('client.toggleMeal', { mealId: b.dataset.id, date: b.dataset.date, done }); } catch (e) { b.setAttribute('aria-pressed', !done); throw e; } render({ keep: true }); },
+  async meal(b) { const done = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', done); try { await Promise.all([new Promise((ok) => setTimeout(ok, 320)), api('client.toggleMeal', { mealId: b.dataset.id, date: b.dataset.date, done })]); } catch (e) { b.setAttribute('aria-pressed', !done); throw e; } render({ keep: true }); },
   exercise(b) {
     const x = W.day.exercises.find((e) => e.id === b.dataset.id), same = (w) => w.date === W.date && w.day_id === W.day.id;
     const find = (w) => w?.entries.find((e) => e.id === x.id), saved = find(W.r.workouts.find(same)), past = W.r.workouts.filter((w) => w.date < W.date && find(w)).at(-1), last = find(past);

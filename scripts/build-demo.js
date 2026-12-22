@@ -8,16 +8,16 @@ const html = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>PT app demo</title>
 <meta name="claude:search" content="A clickable demo of a white-label personal training app. Switch between gym owner, coach and client views to try meal plans, workout plans, steps, cardio and weekly weigh-ins. Each coach's app takes a different brand colour. Fitness coaching app prototype.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wdth,wght@75..100,400..700&display=swap">
 <style>
 ${read('public/styles.css')}
 .demo { background: light-dark(#17181a, #000); color: #fff; padding: 8px 16px }
 .demo .in { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px }
 .demo label { display: flex; align-items: center; gap: 10px; flex: 1 1 300px; max-width: 460px }
 .demo label span { flex: none }
-.demo select { background: #2b2d31; color: #fff; border-color: #6d7178; margin: 0; min-height: 44px }
+.demo select { background-color: #2b2d31; color: #fff; border-color: #6d7178; margin: 0; min-height: 44px }
 .demo p { font-size: 14px }
-.login { min-height: calc(100vh - 90px) }
+.login { min-height: calc(100vh - 62px) }
 </style></head><body>
 <div class="demo"><div class="in"><label for="who"><span>View as</span><select id="who"></select></label><p>Demo with made-up people. Changes last until you reload.</p></div></div>
 <div id="app"></div><dialog id="dlg" aria-labelledby="dlg-title"></dialog><div id="toast" role="status"></div>
