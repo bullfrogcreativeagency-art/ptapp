@@ -40,6 +40,13 @@ export const addDays = (date, n) => { const d = new Date(date + 'T00:00:00Z'); d
 export const weekdayOf = (date) => (new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7; // 0 is Monday
 export const mondayOf = (date) => addDays(date, -weekdayOf(date));
 
+// How an exercise's target is set. '' is plain kg; the rest are optional extras for coaches who want them:
+// kg a side, a pair of dumbbells, a machine pin number, bodyweight, a timed hold (reps are seconds), cardio, and stretching or recovery.
+const UNITS = ['', 'side', 'each', 'pin', 'body', 'timed', 'cardio', 'mobility'];
+const isActivity = (unit) => unit === 'cardio' || unit === 'mobility';
+const hasLoad = (unit) => !unit || ['side', 'each', 'pin'].includes(unit);
+const MAX_SETS = 20;
+
 const SESSION_DAYS = 60;
 
 /**
@@ -193,14 +200,35 @@ export function createCore({ store, crypto, now = () => new Date() }) {
         .map(([k, l, max]) => [k, number(i[k], l, 0, max, { required: false }) ?? 0])),
     })),
   }));
+  // Extras are saved only when used, so a plain exercise stays sets, reps, kg, rest and note.
+  function cleanTarget(x) {
+    const unit = x.unit || '', variation = text(x.variation, 'Variation', 40, false), note = text(x.note, 'Note', 300, false);
+    if (!UNITS.includes(unit)) fail('Unknown target type.');
+    const extras = { ...(unit && { unit }), ...(variation && { variation }) };
+    if (isActivity(unit)) return {
+      sets: 1, reps: '', kg: null, rest: '', note, ...extras, mins: number(x.mins, 'Minutes', 0, 1440, { whole: true, required: false }),
+      ...(unit === 'cardio' && { far: number(x.far, 'Distance', 0, 100000, { required: false }), dist: x.dist === 'm' ? 'm' : 'km' }),
+    };
+    const target = (g) => ({
+      sets: number(g.sets, 'Sets', 1, MAX_SETS, { whole: true }), reps: text(String(g.reps ?? ''), unit === 'timed' ? 'Seconds' : 'Reps', 20),
+      kg: hasLoad(unit) ? number(g.kg, unit === 'pin' ? 'Pin' : 'Weight', 0, 1000, { required: false }) : null,
+    });
+    const first = target(x), more = list(x.more, 'Different sets', 10).map(target);
+    if ([first, ...more].reduce((k, g) => k + g.sets, 0) > MAX_SETS) fail(`An exercise can have ${MAX_SETS} sets at most.`);
+    return { ...first, rest: text(x.rest, 'Rest', 20, false), note, ...extras, ...(more.length && { more }) };
+  }
+  // What a client can log for each kind of target.
+  const cleanSet = (s, unit) => (unit === 'mobility' ? { mins: number(s?.mins, 'Minutes', 0, 1440, { whole: true, required: false }) }
+    : unit === 'cardio' ? { far: number(s?.far, 'Distance', 0, 100000, { required: false }), mins: number(s?.mins, 'Minutes', 0, 1440, { whole: true, required: false }) }
+    : {
+      kg: hasLoad(unit) ? number(s?.kg, unit === 'pin' ? 'Pin' : 'Weight lifted', 0, 1000, { required: false }) : null,
+      reps: number(s?.reps, unit === 'timed' ? 'Seconds' : 'Reps', 0, unit === 'timed' ? 7200 : 1000, { whole: true, required: false }), rest: number(s?.rest, 'Rest', 0, 3600, { whole: true, required: false }),
+    });
   const cleanWorkout = (u, d, weekday, id) => {
     const idFor = exerciseIds();
     return { id, name: text(d.name, 'Day name', 60, false) || 'Workout', weekdays: [weekday], exercises: list(d.exercises, 'Exercises in a day', 30).map((x) => {
       const e = store.get('exercises', { id: Number(x.lib), coach_id: u.coach_id }) ?? fail('Pick an exercise from your list.');
-      return {
-        id: idFor(e.id), lib: e.id, name: e.name, sets: number(x.sets, 'Sets', 1, 20, { whole: true }), reps: text(String(x.reps ?? ''), 'Reps', 20),
-        kg: number(x.kg, 'Weight', 0, 1000, { required: false }), rest: text(x.rest, 'Rest', 20, false), note: text(x.note, 'Note', 300, false),
-      };
+      return { id: idFor(e.id), lib: e.id, name: e.name, ...cleanTarget(x) };
     }) };
   };
 
@@ -210,8 +238,11 @@ export function createCore({ store, crypto, now = () => new Date() }) {
   function clientRecord(c, today) {
     const from = addDays(mondayOf(today), -84);
     const recent = (t) => store.find(t, { client_id: c.id }).filter((r) => r.date >= from).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
+    // Cardio done as part of a planned workout counts towards the weekly cardio total too.
+    const workouts = recent('workout_logs'), planned = workouts.flatMap((w) => w.entries.filter((e) => e.unit === 'cardio').flatMap((e) => e.sets.filter((x) => x.mins).map((x) => (
+      { id: `${w.id}-${e.id}`, planned: true, date: w.date, type: e.name, minutes: x.mins, km: x.far == null ? null : e.dist === 'm' ? x.far / 1000 : x.far }))));
     return {
-      steps: recent('step_logs'), cardio: recent('cardio_logs'), workouts: recent('workout_logs'), meals: recent('meal_logs'),
+      steps: recent('step_logs'), cardio: [...recent('cardio_logs'), ...planned].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), workouts, meals: recent('meal_logs'),
       weights: store.find('weight_logs', { client_id: c.id }).sort((a, b) => (a.week < b.week ? -1 : 1)),
       mealPlans: current(plansOf(c, 'meal'), from), workoutPlans: withExercises(current(plansOf(c, 'workout'), from), c.coach_id),
       goals: { steps: c.step_goal, cardio: c.cardio_goal, kg: c.target_kg },
@@ -400,13 +431,11 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     // Logging the last exercise completes the workout, and taking one off reopens it.
     logExercise(b, u) {
       const { day, key, log } = workoutFor(b, u), x = day.exercises.find((e) => e.id === b.exerciseId) ?? fail('That exercise is no longer in your plan.', 404);
-      const sets = list(b.sets, 'Sets', 20).map((s) => ({
-        kg: number(s?.kg, 'Weight lifted', 0, 1000, { required: false }), reps: number(s?.reps, 'Reps', 0, 1000, { whole: true, required: false }), rest: number(s?.rest, 'Rest', 0, 3600, { whole: true, required: false }),
-      }));
+      const sets = list(b.sets, 'Sets', MAX_SETS).map((v) => cleanSet(v, x.unit));
       while (sets.length && Object.values(sets.at(-1)).every((v) => v == null)) sets.pop();
       const order = day.exercises.map((e) => e.id), entries = (log?.entries ?? []).filter((e) => e.id !== x.id);
       const kept = sets.length > 0 || b.done === true;
-      if (kept) entries.push({ id: x.id, name: x.name, sets });
+      if (kept) entries.push({ id: x.id, name: x.name, sets, ...(x.unit && { unit: x.unit }), ...(x.variation && { variation: x.variation }), ...(x.dist === 'm' && { dist: 'm' }) });
       entries.sort((p, q) => order.indexOf(p.id) - order.indexOf(q.id));
       const done = order.every((id) => entries.some((e) => e.id === id)) ? 1 : !kept || !log ? 0 : log.done;
       if (!entries.length) { if (log) store.remove('workout_logs', { id: log.id }); } else if (log) store.update('workout_logs', log.id, { entries, done }); else store.insert('workout_logs', { ...key, day_name: day.name, entries, notes: '', done });

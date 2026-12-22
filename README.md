@@ -5,7 +5,7 @@ One app, many coaches. Each coach has their own name, logo, colour and login pag
 | Who | Can do |
 |---|---|
 | Gym owner | Add coaches, reset their passwords, pause them. Does not see client health data. |
-| Coach | Create clients (name and email). Keep a list of exercises. In each client's page: write a named workout and meal plan for each week, day by day, set targets, see weekly weigh-ins and logs. Set branding. |
+| Coach | Create clients (name and email). Keep a list of exercises. In each client's page: write a named workout and meal plan for each week, day by day, optionally use kg a side, dumbbell pairs, pin numbers, timed holds, different sets, variations and cardio days, set targets, see weekly weigh-ins and logs. Set branding. |
 | Client | See assigned plans, start a workout, log sets and mark it complete, tick meals, log steps, cardio and one weigh-in a week. |
 
 ## Put it online with Cloudflare

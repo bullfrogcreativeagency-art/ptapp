@@ -2,7 +2,8 @@
 import { addDays, mondayOf, weekdayOf } from './core.js';
 
 const food = (food, amount, kcal, protein, carbs, fat) => ({ food, amount, kcal, protein, carbs, fat });
-const ex = (name, sets, reps, kg, rest, note = '') => ({ name, sets, reps, kg, rest, note });
+const ex = (name, sets, reps, kg, rest, note = '', extras = {}) => ({ name, sets, reps, kg, rest, note, ...extras });
+const cardio = (name, far, dist, note) => ex(name, 1, '', null, '', note, { unit: 'cardio', far, dist, mins: null });
 
 export function seed(store, { pass, today }) {
   const created = new Date().toISOString(), base = { pass, must_change: 0, active: 1, created, last_seen: created };
@@ -29,9 +30,10 @@ export function seed(store, { pass, today }) {
   // The sample week is built around today, so there is always a workout to open.
   const dow = weekdayOf(today), on = (n) => [(dow + n + 7) % 7];
   const strength = [
-    { id: 'lower', name: 'Lower body', weekdays: on(-2), exercises: [ex('Back squat', 4, '6', 62.5, '2 min', 'Chest up, knees over toes'), ex('Romanian deadlift', 3, '8', 52.5, '90 sec'), ex('Walking lunge', 3, '10 each leg', null, '60 sec'), ex('Plank', 3, '45 sec', null, '45 sec')] },
-    { id: 'upper', name: 'Upper body', weekdays: on(0), exercises: [ex('Bench press', 4, '6', 37.5, '2 min', 'Shoulder blades pinned back'), ex('Cable fly', 3, '12', 12.5, '60 sec', 'Slow on the way back'), ex('Bent-over row', 4, '8', 35, '90 sec'), ex('Shoulder press', 3, '8', 22.5, '90 sec'), ex('Lat pulldown', 3, '10', 40, '60 sec')] },
-    { id: 'full', name: 'Full body', weekdays: on(2), exercises: [ex('Deadlift', 3, '5', 80, '2 min', 'Reset each rep'), ex('Incline dumbbell press', 3, '10', 14, '90 sec'), ex('Split squat', 3, '8 each leg', null, '60 sec')] },
+    { id: 'lower', name: 'Lower body', weekdays: on(-2), exercises: [ex('Back squat', 4, '6', 62.5, '2 min', 'Chest up, knees over toes'), ex('Romanian deadlift', 3, '8', 52.5, '90 sec'), ex('Walking lunge', 3, '10 each leg', null, '60 sec'), ex('Plank', 3, '45', null, '45 sec', '', { unit: 'timed' })] },
+    { id: 'upper', name: 'Upper body', weekdays: on(0), exercises: [ex('Bench press', 4, '6', 37.5, '2 min', 'Shoulder blades pinned back'), ex('Cable fly', 3, '12', 12.5, '60 sec', 'Slow on the way back'), ex('Bent-over row', 4, '8', 35, '90 sec'), ex('Shoulder press', 3, '8', 22.5, '90 sec'), ex('Lat pulldown', 2, '12', 35, '60 sec', '', { variation: 'Wide grip', more: [{ sets: 2, reps: '8', kg: 42 }] })] },
+    { id: 'full', name: 'Full body', weekdays: on(2), exercises: [ex('Deadlift', 3, '5', 80, '2 min', 'Reset each rep'), ex('Incline dumbbell press', 3, '10', 14, '90 sec', '', { unit: 'each' }), ex('Split squat', 3, '8 each leg', null, '60 sec')] },
+    { id: 'easy', name: 'Cardio and recovery', weekdays: on(1), exercises: [cardio('Bike', 8, 'km', 'Resistance 4, easy pace'), cardio('Rower', 1500, 'm', 'Steady'), ex('Full body stretch', 1, '', null, '', 'Hips, hamstrings and shoulders', { unit: 'mobility', mins: 15 })] },
   ].sort((a, b) => a.weekdays[0] - b.weekdays[0]);
   const flow = [0, 2, 4].map((w) => ({ id: 'flow' + w, name: 'Morning flow', weekdays: [w], exercises: [ex('Goblet squat', 3, '12', 16, '60 sec'), ex('Bird dog', 3, '8 each side', null, '30 sec')] }));
   const mealWeek = [0, 1, 2, 3, 4, 5, 6].flatMap((day) => ((day - dow) % 2 ? mealsB : mealsA).map((m) => ({ ...m, day })));

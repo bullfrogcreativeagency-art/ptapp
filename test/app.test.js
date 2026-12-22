@@ -136,6 +136,25 @@ test('a workout is complete when marked so, or when every exercise is logged', a
   await coachA('coach.deleteClient', { id });
 });
 
+test('optional extras: target types, different sets, variations and cardio days', async () => {
+  const c = await coachA('coach.addClient', { name: 'Ext', email: 'ext@example.com' }), id = c.id, client = await firstLogin(c), { lib } = lift1;
+  const save = (exercises, want) => coachA('coach.saveDay', { id, kind: 'workout', week, weekdays: [wd], workout: { name: 'Mixed', exercises } }, want);
+  await save([{ ...lift1, unit: 'stones' }], 400);
+  await save([{ ...lift1, more: [{ sets: 18, reps: '5' }] }], 400); // too many sets
+  await save([lift1, { ...lift1, unit: 'side', kg: 10, variation: ' Narrow grip ', more: [{ sets: 2, reps: '8', kg: 12.5 }] }, { lib, unit: 'timed', sets: 2, reps: '45', kg: 5 }, { lib, unit: 'cardio', far: 1500, dist: 'm' }, { lib, unit: 'mobility', mins: 20 }]);
+  const plan = async () => (await client('client.home')).record.workoutPlans.at(-1).days[0], day = await plan(), [plain, side, timed, row, stretch] = day.exercises;
+  assert.deepEqual(Object.keys(plain).sort(), ['id', 'kg', 'lib', 'name', 'note', 'reps', 'rest', 'sets', 'video']); // plain exercises carry no extras
+  assert.deepEqual([side.unit, side.variation, side.more], ['side', 'Narrow grip', [{ sets: 2, reps: '8', kg: 12.5 }]]);
+  assert.equal(timed.kg, null); assert.deepEqual([row.far, row.dist, row.mins, stretch.mins], [1500, 'm', null, 20]);
+  const does = (x, sets, want) => client('client.logExercise', { dayId: day.id, exerciseId: x.id, sets, done: true }, want);
+  await does(side, [{ kg: 10, reps: 5 }]); await does(timed, [{ kg: 9, reps: 1200 }]); await does(row, [{ far: 1500, mins: 8 }]); await does(stretch, [{ mins: 20 }]);
+  await does(plain, [{ reps: 1200 }], 400);
+  const { record: r } = await client('client.home'), e = r.workouts[0].entries;
+  assert.deepEqual(e[0], { id: side.id, name: 'Squat', sets: [{ kg: 10, reps: 5, rest: null }], unit: 'side', variation: 'Narrow grip' });
+  assert.equal(e[1].sets[0].kg, null); assert.deepEqual(e[2], { id: row.id, name: 'Squat', sets: [{ far: 1500, mins: 8 }], unit: 'cardio', dist: 'm' });
+  assert.deepEqual(r.cardio.map((x) => [x.minutes, x.km]), [[8, 1.5]]); // cardio counts towards the week, stretching does not
+  await coachA('coach.deleteClient', { id });
+});
 test('a new week can have its own plan, and earlier weeks keep theirs', async () => {
   const save = (w, name, want) => coachA('coach.saveDay', { id: clientId, kind: 'workout', week: w, weekdays: [wd], name, workout: { name: 'Push day A', exercises: [lift1] } }, want);
   const plans = async () => (await client('client.home')).record.workoutPlans.map((p) => [p.week, p.name]);
