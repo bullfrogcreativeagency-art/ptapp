@@ -9,6 +9,9 @@ const call = window.PT_API ?? (async (op, body) => {
 });
 const api = (op, body = {}) => call(op, { today: today(), ...body });
 
+// Shown on the login page, to tell which version is live. Raise it with each release, here and in package.json.
+const VERSION = '0.6.0';
+
 /* ---------- small helpers ---------- */
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -87,7 +90,7 @@ function loginScreen() {
   <div class="form"><form data-form="login"><h2>Log in</h2>
   <label>Email<input id="email" name="email" type="email" autocomplete="username" required></label>
   <label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
-  <p class="err" role="alert"></p><button class="btn">Log in</button><small>Forgotten your password? Ask your coach for a new one.</small></form></div></div>`;
+  <p class="err" role="alert"></p><button class="btn">Log in</button><small>Forgotten your password? Ask your coach for a new one.</small><small>Version ${VERSION}</small></form></div></div>`;
 }
 function firstPassword() {
   document.body.classList.remove('app');
