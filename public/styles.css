@@ -108,6 +108,14 @@ form > h2 { margin-bottom: 0 }
 section .panel, section .empty, section .block { background: var(--soft); box-shadow: none; border-radius: 16px; padding: 18px }
 section.empty { background: var(--card) }
 
+/* Client: the day's workout */
+.session { display: grid; gap: 14px }
+.session > h2 { font-size: 34px; line-height: 1.08; letter-spacing: -.03em; margin: -8px 0 0 }
+.session .meter { margin: 0 }
+.finished { display: flex; align-items: center; gap: 12px }
+.hero .meter { background: rgb(255 255 255 / .2); margin: 14px 0 0 }
+.hero .meter i { background: #fff }
+
 /* Client: steps */
 .steps { overflow: hidden }
 .big { font-size: clamp(56px, 11vw, 84px); line-height: .95; font-weight: 600; letter-spacing: -.045em; font-variant-numeric: tabular-nums }

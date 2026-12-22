@@ -10,7 +10,7 @@ const call = window.PT_API ?? (async (op, body) => {
 const api = (op, body = {}) => call(op, { today: today(), ...body });
 
 // Shown on the login page, to tell which version is live. Raise it with each release, here and in package.json.
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 
 /* ---------- small helpers ---------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -167,7 +167,8 @@ function progressCharts(r) {
   };
 }
 const setText = (s) => ([s.kg != null ? `${n(s.kg)} kg${s.reps != null ? ` × ${s.reps}` : ''}` : s.reps != null ? `${s.reps} reps` : '', s.rest != null ? `rest ${s.rest}s` : ''].filter(Boolean).join(', ') || 'skipped');
-const workoutLog = (w, del) => `<li><div class="between"><h3>${esc(w.day_name)}</h3><span class="row"><small>${nice(w.date)}</small>${del ? delBtn('workouts', w.id, `${w.day_name}, ${nice(w.date)}`) : ''}</span></div>${w.entries.map((e) => `<div class="dim">${esc(e.name)}: ${e.sets.map(setText).join(' / ')}</div>`).join('')}${w.notes ? `<p class="notes">${esc(w.notes)}</p>` : ''}</li>`;
+const setsText = (e) => e.sets.map(setText).join(' / ') || 'done, no weights logged';
+const workoutLog = (w, del) => `<li><div class="between"><h3>${esc(w.day_name)}</h3><span class="row"><small>${nice(w.date)}${w.done === 0 ? ', not finished' : ''}</small>${del ? delBtn('workouts', w.id, `${w.day_name}, ${nice(w.date)}`) : ''}</span></div>${w.entries.map((e) => `<div class="dim">${esc(e.name)}: ${setsText(e)}</div>`).join('')}${w.notes ? `<p class="notes">${esc(w.notes)}</p>` : ''}</li>`;
 const delBtn = (kind, id, label) => `<button class="x" data-do="delLog" data-kind="${kind}" data-id="${id}" aria-label="Delete ${esc(label)}">×</button>`;
 
 /* ---------- client ---------- */
@@ -200,9 +201,17 @@ const drafts = {
 };
 const readSets = () => [...document.querySelectorAll('#dlg [data-set]')].map((r) => Object.fromEntries([...r.querySelectorAll('input')].map((i) => [i.dataset.k, i.value])));
 
+// The workout under way: every exercise to tap and log, then a button to complete it.
+function workoutScreen(day, idx, date, log, item) {
+  const left = day.exercises.filter((x) => !log?.entries.some((e) => e.id === x.id)).length, size = day.exercises.length, done = log && log.done !== 0, later = date > today();
+  return ['workout', `<div class="hero"><a class="back" href="#workout-${date}-${idx}">Back to the week</a><h1>${esc(day.name)}</h1><p>${later ? nice(date) : done ? 'Workout complete' : `${size - left} of ${size} done`}</p>${later ? '' : `<div class="meter"><i style="width:${done ? 100 : ((size - left) / size) * 100}%"></i></div>`}</div>`,
+    `<div class="stackd"><section><ul class="lines">${day.exercises.map(item).join('')}</ul></section>
+    ${later ? `<p class="dim">You can log this workout on ${fmt(date, { weekday: 'long', day: 'numeric', month: 'long' })}.</p>` : done ? `<a class="btn" href="#workout-${date}-${idx}">Done</a><button class="link" data-do="reopen">Mark as not finished</button>` : `<button class="btn" data-do="finish" data-left="${left}">Complete workout</button>`}</div>`];
+}
+
 const screens = {
   async workout(arg) {
-    const m = /^(\d{4}-\d\d-\d\d)(?:-(\d+))?$/.exec(arg ?? ''), t = today(), date = m?.[1] ?? t;
+    const m = /^(\d{4}-\d\d-\d\d)(?:-(\d+)(-go)?)?$/.exec(arg ?? ''), t = today(), date = m?.[1] ?? t;
     const { record: r } = await api('client.home'), p = planAt(r.workoutPlans, date);
     const logs = r.workouts.filter((w) => w.date === date), mine = logs.filter((w) => w.plan_id === p?.id);
     const byDay = Object.fromEntries(r.steps.map((s) => [s.date, s.steps])), week = days(7), goal = r.goals.steps, now = byDay[t] ?? 0, top = Math.max(goal ?? 0, ...week.map((d) => byDay[d] ?? 0), 1);
@@ -210,16 +219,20 @@ const screens = {
     // What to show: the workout they chose, else one already logged that day, else the scheduled one.
     const logged = p ? p.days.findIndex((d) => mine.some((w) => w.day_id === d.id)) : -1;
     const idx = !p ? -1 : m?.[2] != null ? Number(m[2]) : logged >= 0 ? logged : planned(p, date), day = p?.days[idx];
-    W = day ? { r, date, day } : null;
+    W = day ? { r, date, day, idx } : null;
     const log = day && mine.find((w) => w.day_id === day.id), others = p ? p.days.map((d, i) => [d, i]).filter(([, i]) => i !== idx) : [];
     const swap = date <= t && others.length ? `<div class="row">${others.map(([d, i]) => `<a class="btn small plain" href="#workout-${date}-${i}">${esc(d.name)}${d.weekdays.length ? `, ${WD[d.weekdays[0]]}` : ''}</a>`).join('')}</div>` : '';
-    const cal = weekStrip('workout', date, (d) => { const done = r.workouts.some((w) => w.date === d), on = done || (!!p && planned(p, d) >= 0); return { done, on, text: on ? 'Train' : 'Rest', label: done ? 'workout logged' : on ? 'training day' : 'rest day' }; });
-    const item = (x) => { const e = log?.entries.find((y) => y.id === x.id), open = drafts.get(x.id); return `<li><button class="go" data-do="exercise" data-id="${esc(x.id)}"><span class="box ${e ? 'on' : ''}">${TICK}</span><span class="grow"><h3>${esc(x.name)}</h3><span class="dim">${open ? 'Not saved yet' : e ? e.sets.map(setText).join(' / ') : `${aim(x)}${x.rest ? `, rest ${esc(x.rest)}` : ''}`}</span></span><strong class="num">${plural(x.sets, 'set')}</strong>${NEXT}</button></li>`; };
+    const cal = weekStrip('workout', date, (d) => { const those = r.workouts.filter((w) => w.date === d), done = those.some((w) => w.done !== 0), on = those.length > 0 || (!!p && planned(p, d) >= 0); return { done, on, text: on ? 'Train' : 'Rest', label: done ? 'workout complete' : on ? 'training day' : 'rest day' }; });
+    const item = (x) => { const e = log?.entries.find((y) => y.id === x.id), open = drafts.get(x.id); return `<li><button class="go" data-do="exercise" data-id="${esc(x.id)}"><span class="box ${e ? 'on' : ''}">${TICK}</span><span class="grow"><h3>${esc(x.name)}</h3><span class="dim">${open ? 'Not saved yet' : e ? setsText(e) : `${aim(x)}${x.rest ? `, rest ${esc(x.rest)}` : ''}`}</span></span><strong class="num">${plural(x.sets, 'set')}</strong>${NEXT}</button></li>`; };
+    if (day && m?.[3]) return workoutScreen(day, idx, date, log, item);
+    const count = day ? day.exercises.filter((x) => log?.entries.some((e) => e.id === x.id)).length : 0, size = day?.exercises.length, done = log && log.done !== 0;
     const main = !p?.days.length ? '<p class="empty">Your coach has not added a workout plan yet.</p>'
-      : day ? `<section><p class="dim">${nice(date)}${p.name ? `, ${esc(p.name)}` : ''}</p><h2>${esc(day.name)}</h2><ul class="lines">${day.exercises.map(item).join('')}</ul>
-          ${date > t && planAt(r.workoutPlans, t)?.id === p.id ? `<p style="margin-top:14px"><a class="btn small plain" href="#workout-${t}-${idx}">Do this workout today instead</a></p>` : ''}
-          ${log ? `<form data-form="note" class="panel" style="margin-top:18px"><label>How did it feel? <small>your coach sees this</small><textarea id="notes" name="notes" maxlength="1000">${esc(log.notes)}</textarea></label><button class="btn plain">Save note</button></form>` : ''}
-          ${swap ? `<details class="fold" style="margin-top:18px"><summary>Do a different workout</summary>${swap}</details>` : ''}${p.notes ? `<p class="notes dim" style="margin-top:14px">${esc(p.notes)}</p>` : ''}</section>`
+      : day ? `<section class="session"><p class="dim">${nice(date)}${p.name ? `, ${esc(p.name)}` : ''}</p><h2>${esc(day.name)}</h2>
+          ${done ? `<p class="finished"><span class="box on">${TICK}</span><strong>Workout complete</strong></p>` : `<p>${log ? `${count} of ${plural(size, 'exercise')} done` : `${plural(size, 'exercise')}, ${plural(total(day.exercises, 'sets'), 'set')}`}</p>${log ? `<div class="meter"><i style="width:${(count / size) * 100}%"></i></div>` : ''}`}
+          <a class="btn ${done || date > t ? 'plain' : ''}" href="#workout-${date}-${idx}-go">${done ? 'View or change workout' : date > t ? 'See the exercises' : log ? 'Continue workout' : 'Start workout'}</a>
+          ${date > t && planAt(r.workoutPlans, t)?.id === p.id ? `<a class="btn plain" href="#workout-${t}-${idx}">Do this workout today instead</a>` : ''}
+          ${done ? `<form data-form="note" class="panel"><label>How did it feel? <small>your coach sees this</small><textarea id="notes" name="notes" maxlength="1000">${esc(log.notes)}</textarea></label><button class="btn plain">Save note</button></form>` : ''}
+          ${p.notes ? `<p class="notes dim">${esc(p.notes)}</p>` : ''}${swap ? `<details class="fold"><summary>Do a different workout</summary>${swap}</details>` : ''}</section>`
       : `<section class="empty"><h2>Rest day</h2><p>${nice(date)}. Nothing planned, so let your body recover.</p>${swap ? `<p class="dim">Want to train anyway?</p>${swap}` : ''}</section>`;
     const older = logs.filter((w) => w !== log);
     return ['workout', cal, `<div class="stackd">${main}${older.length ? `<section><h2>Also logged</h2><ul class="lines">${older.map((w) => workoutLog(w)).join('')}</ul></section>` : ''}
@@ -250,7 +263,7 @@ const screens = {
       <section><h2>My activity</h2>
         <details class="fold"><summary>Steps</summary>${c.steps}${logList('steps', r.steps, 7, (x) => nice(x.date), (x) => n(x.steps))}</details>
         <details class="fold"><summary>Cardio</summary>${c.cardio}${logList('cardio', r.cardio, 7, (x) => `${esc(x.type)}<br><span class="dim">${nice(x.date)}${x.km ? `, ${n(x.km)} km` : ''}</span>`, (x) => x.minutes + ' min')}</details>
-        <details class="fold"><summary>Finished workouts</summary>${r.workouts.length ? `<ul class="lines">${r.workouts.slice(-8).reverse().map((x) => workoutLog(x, true)).join('')}</ul>` : '<p class="empty dim">Finished workouts show up here.</p>'}</details></section>
+        <details class="fold"><summary>Workouts</summary>${r.workouts.length ? `<ul class="lines">${r.workouts.slice(-8).reverse().map((x) => workoutLog(x, true)).join('')}</ul>` : '<p class="empty dim">Workouts you log show up here.</p>'}</details></section>
       <section><h2>Login</h2><details class="fold"><summary>Change password</summary><form data-form="password"><label>Current password<input id="current" name="current" type="password" autocomplete="current-password" required></label><label>New password <small>at least 8 characters</small><input id="next" name="next" type="password" autocomplete="new-password" minlength="8" required></label><p class="err" role="alert"></p><button class="btn">Save password</button></form></details></section>
       <button class="btn plain" data-do="logout">Log out</button></div>`];
   },
@@ -382,6 +395,7 @@ const noteField = (notes = '') => `<label>Private notes <small>only you see thes
 const formEnd = (l) => `<p class="err" role="alert"></p><div class="row"><button class="btn">${l}</button><button type="button" class="btn plain" data-do="close">Cancel</button></div></form>`;
 
 /* ---------- actions ---------- */
+const completed = () => { toast('Workout complete'); go(`workout-${W.date}-${W.idx}`); };
 const act = {
   async logout() { await api('logout'); edits.clear(); heads.clear(); S.user = null; if (!slug && !window.PT_API) S.brand = null; setHash(''); render(); },
   retry: () => render(),
@@ -391,15 +405,22 @@ const act = {
   async meal(b) { const done = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', done); try { await Promise.all([new Promise((ok) => setTimeout(ok, 320)), api('client.toggleMeal', { mealId: b.dataset.id, date: b.dataset.date, done })]); } catch (e) { b.setAttribute('aria-pressed', !done); throw e; } render({ keep: true }); },
   exercise(b) {
     const x = W.day.exercises.find((e) => e.id === b.dataset.id), same = (w) => w.date === W.date && w.day_id === W.day.id;
-    const find = (w) => w?.entries.find((e) => e.id === x.id), saved = find(W.r.workouts.find(same)), past = W.r.workouts.filter((w) => w.date < W.date && find(w)).at(-1), last = find(past);
+    const find = (w) => w?.entries.find((e) => e.id === x.id), saved = find(W.r.workouts.find(same)), past = W.r.workouts.filter((w) => w.date < W.date && find(w)?.sets.length).at(-1), last = find(past);
     const vals = drafts.get(x.id) ?? saved?.sets ?? [], later = W.date > today(), secs = /min/.test(x.rest) ? parseFloat(x.rest) * 60 : parseInt(x.rest);
     const f = (i, k, label, ph, step) => `<input id="s${i}-${k}" data-k="${k}" type="number" inputmode="${k === 'kg' ? 'decimal' : 'numeric'}" min="0" step="${step}" value="${esc(vals[i]?.[k] ?? '')}" placeholder="${esc(ph ?? '')}" aria-label="${label}, set ${i + 1}">`;
     open(`<div class="between"><h2 id="dlg-title" style="margin:0">${esc(x.name)}</h2><button class="x" data-do="close" aria-label="Close">×</button></div>
       <p>${plural(x.sets, 'set')} of ${aim(x)}${x.rest ? `, rest ${esc(x.rest)}` : ''}</p>${x.note ? `<p class="dim">${esc(x.note)}</p>` : ''}${x.video ? `<p><a href="${esc(x.video)}" target="_blank" rel="noopener noreferrer">Watch how</a></p>` : ''}${last ? `<p class="dim">Last time, ${fmt(past.date)}: ${last.sets.map(setText).join(' / ')}</p>` : ''}
       ${later ? `<p class="panel" style="margin-top:16px">You can log this on ${fmt(W.date, { weekday: 'long', day: 'numeric', month: 'long' })}.</p>` : `<form data-form="exercise" data-id="${esc(x.id)}" style="margin-top:14px"><div class="sets"><div class="set dim"><span>Set</span><span>Weight (kg)</span><span>Reps</span><span>Rest (sec)</span></div>
       ${Array.from({ length: Math.max(x.sets, vals.length) }, (_, i) => `<div class="set" data-set><strong>${i + 1}</strong>${f(i, 'kg', 'Weight in kg', x.kg ?? (last?.sets[i] ?? last?.sets.at(-1))?.kg, 'any')}${f(i, 'reps', 'Reps', parseInt(x.reps) || '', 1)}${f(i, 'rest', 'Rest in seconds', secs || '', 1)}</div>`).join('')}</div>
-      <div><button type="button" class="link" data-do="sameSets">Copy set 1 to the other sets</button></div><p class="err" role="alert"></p><button class="btn">Save ${esc(x.name)}</button></form>`}`);
+      <div><button type="button" class="link" data-do="sameSets">Copy set 1 to the other sets</button></div><p class="err" role="alert"></p><button class="btn">${saved ? 'Save changes' : 'Save and mark complete'}</button>${saved ? `<button type="button" class="link" data-do="undoExercise" data-id="${esc(x.id)}">Mark as not done</button>` : ''}</form>`}`);
   },
+  // Takes the exercise off the log, but keeps the numbers in its box in case it was a slip.
+  async undoExercise(b) { const id = b.dataset.id, sets = readSets(); await api('client.logExercise', { date: W.date, dayId: W.day.id, exerciseId: id, sets: [] }); drafts.set(id, sets.some((x) => Object.values(x).some(Boolean)) ? sets : null); dlg.close(); render({ keep: true }); },
+  finish(b) {
+    const left = Number(b.dataset.left), run = async () => { await api('client.finishWorkout', { date: W.date, dayId: W.day.id, done: true }); completed(); };
+    if (left) ask('Complete this workout?', `${plural(left, 'exercise')} ${left === 1 ? 'is' : 'are'} not marked complete. You can still add ${left === 1 ? 'it' : 'them'} afterwards.`, 'Complete workout', run); else return run();
+  },
+  async reopen() { await api('client.finishWorkout', { date: W.date, dayId: W.day.id, done: false }); render({ keep: true }); },
   exerciseBox(id, name, video, slot) { open(`<h2 id="dlg-title">${id ? 'Edit exercise' : 'New exercise'}</h2><form data-form="exerciseSave" data-id="${esc(id ?? '')}" data-slot="${slot ?? ''}"><label>Name<input id="exn" name="name" maxlength="80" required value="${esc(name)}"></label><label>Video link <small>optional, clients can tap to watch</small><input id="exv" name="video" type="url" placeholder="https://" value="${esc(video)}"></label>${formEnd('Save')}`); },
   editExercise(b) { act.exerciseBox(b.dataset.id, b.dataset.name, b.dataset.video); },
   removeExercise(b) { ask(`Remove ${b.dataset.name}?`, 'It leaves your list. Plans that already use it keep it.', 'Remove', async () => { await api('coach.removeExercise', { id: b.dataset.id }); render({ keep: true }); }); },
@@ -441,7 +462,7 @@ const submit = {
   async steps(d) { await api('client.logSteps', d); toast('Steps saved'); render({ keep: true }); },
   async weight(d) { await api('client.logWeight', d); toast('Weight saved'); render({ keep: true }); },
   async cardio(d) { await api('client.logCardio', d); toast('Cardio added'); render({ keep: true }); },
-  async exercise(d, f) { await api('client.logExercise', { date: W.date, dayId: W.day.id, exerciseId: f.dataset.id, sets: readSets() }); drafts.set(f.dataset.id, null); dlg.close(); toast('Saved'); render({ keep: true }); },
+  async exercise(d, f) { const { complete } = await api('client.logExercise', { date: W.date, dayId: W.day.id, exerciseId: f.dataset.id, sets: readSets(), done: true }); drafts.set(f.dataset.id, null); dlg.close(); if (complete) completed(); else { toast('Exercise complete'); render({ keep: true }); } },
   async note(d) { await api('client.workoutNote', { date: W.date, dayId: W.day.id, notes: d.notes }); toast('Note saved'); },
   async day(d, f, by) {
     const { key, headKey, kind, id, week, wd, also, day, head } = draft, weekdays = [wd, ...also], body = kind === 'meal' ? { meals: day.meals } : { workout: day };

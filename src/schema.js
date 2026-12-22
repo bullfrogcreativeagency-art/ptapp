@@ -23,7 +23,8 @@ export const schema = {
   meal_plans: { cols: { client_id: 'int', coach_id: 'int', week: 'text', name: 'text', notes: 'text', meals: 'json' }, index: [['coach_id'], ['client_id']] },
   workout_plans: { cols: { client_id: 'int', coach_id: 'int', week: 'text', name: 'text', notes: 'text', days: 'json' }, index: [['coach_id'], ['client_id']] },
   meal_logs: { cols: { client_id: 'int', date: 'text', plan_id: 'int', meal_id: 'text' }, unique: [['client_id', 'date', 'plan_id', 'meal_id']] },
-  workout_logs: { cols: { client_id: 'int', date: 'text', plan_id: 'int', day_id: 'text', day_name: 'text', entries: 'json', notes: 'text' }, index: [['client_id', 'date']] },
+  // done: 0 while a workout is under way, 1 once complete. Empty on logs from before workouts were marked complete, which count as complete.
+  workout_logs: { cols: { client_id: 'int', date: 'text', plan_id: 'int', day_id: 'text', day_name: 'text', entries: 'json', notes: 'text', done: 'int' }, index: [['client_id', 'date']] },
   step_logs: { cols: { client_id: 'int', date: 'text', steps: 'int' }, unique: [['client_id', 'date']] },
   cardio_logs: { cols: { client_id: 'int', date: 'text', type: 'text', minutes: 'int', km: 'real' }, index: [['client_id', 'date']] },
   weight_logs: { cols: { client_id: 'int', week: 'text', date: 'text', kg: 'real' }, unique: [['client_id', 'week']] },

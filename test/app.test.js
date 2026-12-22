@@ -114,6 +114,28 @@ test('client logs steps, cardio, meals, a workout and one weight per week', asyn
   const [s] = (await coachA('coach.clients')).clients;
   assert.equal(s.cardio, 30); assert.equal(s.weighedIn, true);
 });
+test('a workout is complete when marked so, or when every exercise is logged', async () => {
+  const c = await coachA('coach.addClient', { name: 'Fin', email: 'fin@example.com' }), id = c.id, client = await firstLogin(c);
+  const { id: lib } = await coachA('coach.saveExercise', { name: 'Lunge' });
+  await coachA('coach.saveDay', { id, kind: 'workout', week, weekdays: [wd], workout: { name: 'Legs', exercises: [lift1, { ...lift1, lib }] } });
+  const date = today, log = async () => (await client('client.home')).record.workouts.find((w) => w.date === date), count = async () => (await coachA('coach.clients')).clients.find((c) => c.id === id).workouts;
+  const { record } = await client('client.home'), day = record.workoutPlans.at(-1).days[0], [a, b] = day.exercises;
+  assert.equal(day.exercises.length, 2);
+  const does = (x, sets, done) => client('client.logExercise', { date, dayId: day.id, exerciseId: x.id, sets, done });
+  assert.equal((await does(a, [], true)).complete, false); // complete without weights
+  assert.deepEqual([(await log()).done, (await log()).entries[0].sets, await count()], [0, [], 0]);
+  await client('client.finishWorkout', { date, dayId: day.id, done: true });
+  assert.deepEqual([(await log()).done, await count()], [1, 1]);
+  await client('client.finishWorkout', { date, dayId: day.id, done: false });
+  assert.equal((await log()).done, 0);
+  assert.equal((await does(b, [{ kg: 50 }], true)).complete, true);
+  assert.equal((await log()).done, 1);
+  await does(b, []); assert.equal((await log()).done, 0); // taking one off reopens it
+  await does(a, []); assert.equal(await log(), undefined);
+  await client('client.finishWorkout', { date: '2999-01-01', dayId: day.id, done: true }, 400);
+  await coachA('coach.deleteClient', { id });
+});
+
 test('a new week can have its own plan, and earlier weeks keep theirs', async () => {
   const save = (w, name, want) => coachA('coach.saveDay', { id: clientId, kind: 'workout', week: w, weekdays: [wd], name, workout: { name: 'Push day A', exercises: [lift1] } }, want);
   const plans = async () => (await client('client.home')).record.workoutPlans.map((p) => [p.week, p.name]);

@@ -227,7 +227,7 @@ export function createCore({ store, crypto, now = () => new Date() }) {
       mealDays: new Set(meal?.meals.map((m) => m.day)).size, trainingDays: workout?.days.length ?? 0, workoutName: workout?.name ?? '', goals: r.goals,
       avgSteps: st.length ? Math.round(sum(st, 'steps') / st.length) : null,
       cardio: sum(r.cardio.filter((x) => x.date >= week), 'minutes'),
-      workouts: r.workouts.filter((x) => x.date >= week).length,
+      workouts: r.workouts.filter((x) => x.date >= week && x.done !== 0).length,
       kg: w.at(-1)?.kg ?? null, change: w.length > 1 ? Math.round((w.at(-1).kg - w[0].kg) * 10) / 10 : null,
       weighedIn: w.at(-1)?.week === week,
     };
@@ -396,6 +396,8 @@ export function createCore({ store, crypto, now = () => new Date() }) {
       return {};
     },
     // Saves one exercise. All exercises done from the same workout on the same date share one entry.
+    // `done` marks it complete even with no weights; without it, empty sets take the exercise off again.
+    // Logging the last exercise completes the workout, and taking one off reopens it.
     logExercise(b, u) {
       const { day, key, log } = workoutFor(b, u), x = day.exercises.find((e) => e.id === b.exerciseId) ?? fail('That exercise is no longer in your plan.', 404);
       const sets = list(b.sets, 'Sets', 20).map((s) => ({
@@ -403,14 +405,24 @@ export function createCore({ store, crypto, now = () => new Date() }) {
       }));
       while (sets.length && Object.values(sets.at(-1)).every((v) => v == null)) sets.pop();
       const order = day.exercises.map((e) => e.id), entries = (log?.entries ?? []).filter((e) => e.id !== x.id);
-      if (sets.length) entries.push({ id: x.id, name: x.name, sets });
+      const kept = sets.length > 0 || b.done === true;
+      if (kept) entries.push({ id: x.id, name: x.name, sets });
       entries.sort((p, q) => order.indexOf(p.id) - order.indexOf(q.id));
-      if (!log) { if (entries.length) store.insert('workout_logs', { ...key, day_name: day.name, entries, notes: '' }); } else if (entries.length) store.update('workout_logs', log.id, { entries }); else store.remove('workout_logs', { id: log.id });
+      const done = order.every((id) => entries.some((e) => e.id === id)) ? 1 : !kept || !log ? 0 : log.done;
+      if (!entries.length) { if (log) store.remove('workout_logs', { id: log.id }); } else if (log) store.update('workout_logs', log.id, { entries, done }); else store.insert('workout_logs', { ...key, day_name: day.name, entries, notes: '', done });
+      return { complete: done === 1 && log?.done !== 1 };
+    },
+    // Marks the whole workout complete, or opens it again.
+    finishWorkout(b, u) {
+      const { day, key, log } = workoutFor(b, u), done = b.done ? 1 : 0;
+      if (log && !done && !log.entries.length) store.remove('workout_logs', { id: log.id });
+      else if (log) store.update('workout_logs', log.id, { done });
+      else if (done) store.insert('workout_logs', { ...key, day_name: day.name, entries: [], notes: '', done });
       return {};
     },
     workoutNote(b, u) {
       const { log } = workoutFor(b, u);
-      if (!log) fail('Log an exercise first.');
+      if (!log) fail('Start the workout first.');
       store.update('workout_logs', log.id, { notes: text(b.notes, 'Notes', 1000, false) });
       return {};
     },
