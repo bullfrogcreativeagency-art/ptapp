@@ -131,6 +131,34 @@ dialog h2 { margin-bottom: 14px }
 .chart text { font-size: 13px; fill: var(--dim) }
 .tip { position: absolute; top: 0; translate: -50% -4px; pointer-events: none; background: var(--ink); color: var(--bg); border-radius: 6px; padding: 4px 9px; font-size: 14px; white-space: nowrap }
 
+/* Client app: phone layout at every width, tab bar at the bottom */
+body.app { background: light-dark(#e4e4e0, #08090a) }
+.app #app { max-width: 480px; min-height: 100vh; min-height: 100dvh; margin-inline: auto; background: var(--bg) }
+.app .cols { grid-template-columns: minmax(0, 1fr) }
+.app main { padding: 26px max(16px, env(safe-area-inset-right, 0px)) calc(110px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)) }
+.app .bar { min-height: 60px }
+.app .hero { padding-block: 10px 28px }
+.app .hero .big { margin-top: 6px }
+.app .top nav { position: fixed; z-index: 5; bottom: 0; left: 50%; translate: -50% 0; width: 100%; max-width: 480px; background: var(--bg); color: var(--ink); border-top: 1px solid var(--line); padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)); gap: 2px }
+.app .top nav a { flex: 1; flex-direction: column; justify-content: center; gap: 3px; min-height: 54px; padding: 5px 0; font-size: 13px; font-stretch: 86%; text-align: center; line-height: 1.2 }
+.app .top nav svg { display: block; width: 25px; height: 25px }
+.app .top nav a[aria-current] { background: none; color: var(--mark); font-weight: 750 }
+.app .top nav :focus-visible { outline-color: var(--mark) }
+.app .steps { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 20px; border-radius: 16px; background: var(--brand); color: var(--on) }
+.app .steps h2 { margin-bottom: 8px }
+.app .steps form { grid-template-columns: minmax(0, 1fr) auto; margin: 0 }
+.app .week { height: 130px }
+.app .panel { border-radius: 16px }
+.invert { background: var(--on); color: var(--brand); border-color: var(--on); margin-top: 20px; width: 100% }
+.back { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; text-underline-offset: 3px }
+.go { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; text-decoration: none }
+.go svg { flex: none }
+.wide-gap { gap: 32px }
+.fold { border-top: 1px solid var(--line) }
+.fold:last-child { border-bottom: 1px solid var(--line) }
+.fold summary { cursor: pointer; font-weight: 650; padding-block: 14px }
+.fold > :last-child { margin-bottom: 18px }
+
 @media (max-width: 760px) {
   .cols, .steps { grid-template-columns: minmax(0, 1fr) }
   .steps { gap: 26px }

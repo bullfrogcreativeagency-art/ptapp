@@ -20,6 +20,7 @@ const plus = (s, n) => { const d = at(s); d.setDate(d.getDate() + n); return iso
 const monday = (s) => plus(s, -((at(s).getDay() + 6) % 7));
 const fmt = (s, o = { day: 'numeric', month: 'short' }) => at(s).toLocaleDateString('en-GB', o);
 const nice = (s) => (s === today() ? 'Today' : s === plus(today(), -1) ? 'Yesterday' : fmt(s, { weekday: 'short', day: 'numeric', month: 'short' }));
+const ago = (s) => (s === today() ? 'today' : s === plus(today(), -1) ? 'yesterday' : fmt(s, { weekday: 'short', day: 'numeric', month: 'short' }));
 const n = (v) => Number(v).toLocaleString('en-GB', { maximumFractionDigits: 1 });
 const total = (a, k) => a.reduce((s, x) => s + (Number(x[k]) || 0), 0);
 const signed = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + n(Math.abs(v));
@@ -28,7 +29,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const TICK = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5l4 4 8-9"/></svg>';
 const icon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const I = {
-  today: icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  account: icon('<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.500 3-7 8-7s8 2.500 8 7"/>'),
   meals: icon('<path d="M6 3v7a2 2 0 004 0V3M8 12v9M17 3c-2 1-3 4-3 7h3zM17 10v11"/>'),
   workout: icon('<path d="M7 7v10M3.5 9.500v5M17 7v10M20.500 9.500v5M7 12h10"/>'),
   progress: icon('<path d="M4 4v16h16M8 15l4-5 3 3 5-7"/>'),
@@ -60,7 +61,7 @@ let view = 0; // guards against a slow screen painting over a newer one
 const NAV = {
   owner: [['coaches', 'Coaches', I.people]],
   coach: [['clients', 'Clients', I.people], ['meal-plans', 'Meal plans', I.meals], ['workout-plans', 'Workouts', I.workout], ['branding', 'Branding', I.brand]],
-  client: [['today', 'Today', I.today], ['meals', 'Meals', I.meals], ['workout', 'Workout', I.workout], ['progress', 'Progress', I.progress]],
+  client: [['workout', 'Workout plan', I.workout], ['meals', 'Meal plan', I.meals], ['weight', 'Weight tracker', I.progress], ['account', 'My account', I.account]],
 };
 
 let toastTimer;
@@ -68,16 +69,18 @@ function toast(m) { $('#toast').textContent = m; clearTimeout(toastTimer); toast
 const badge = (b) => (b?.logo ? `<img src="${esc(b.logo)}" alt="">` : `<b aria-hidden="true">${esc((b?.brand ?? 'G')[0].toUpperCase())}</b>`);
 
 function shell(hero, body, active) {
+  document.body.classList.toggle('app', S.user.role === 'client'); // clients get the phone layout at every width
   $('#app').innerHTML = `<header class="top"><div class="in"><div class="bar">
     <div class="name">${badge(S.brand)}<span>${esc(S.brand?.brand ?? 'Gym owner')}</span></div>
     <nav aria-label="Main">${NAV[S.user.role].map(([h, l, i]) => `<a href="#${h}" ${h === active ? 'aria-current="page"' : ''}>${i}${l}</a>`).join('')}</nav>
-    <button class="out" data-do="logout">Log out</button></div>${hero}</div></header><main><div class="in">${body}</div></main>`;
+    ${S.user.role === 'client' ? '' : '<button class="out" data-do="logout">Log out</button>'}</div>${hero}</div></header><main><div class="in">${body}</div></main>`;
   drawCharts();
 }
 const title = (h, p = '') => `<div class="hero"><h1>${h}</h1>${p ? `<p>${p}</p>` : ''}</div>`;
 
 /* ---------- login ---------- */
 function loginScreen() {
+  document.body.classList.remove('app');
   const b = S.brand;
   $('#app').innerHTML = `<div class="login"><div class="side"><div class="name">${badge(b)}<span>${esc(b?.brand ?? 'Coaching app')}</span></div><h1>${esc(b?.tagline || (b ? `Train with ${b.brand}` : 'Your plan, your progress'))}</h1></div>
   <div class="form"><form data-form="login"><h2>Log in</h2>
@@ -86,6 +89,7 @@ function loginScreen() {
   <p class="err" role="alert"></p><button class="btn">Log in</button><small>Forgotten your password? Ask your coach for a new one.</small></form></div></div>`;
 }
 function firstPassword() {
+  document.body.classList.remove('app');
   $('#app').innerHTML = `<div class="login"><div class="side"><div class="name">${badge(S.brand)}<span>${esc(S.brand?.brand ?? 'Coaching app')}</span></div><h1>Welcome, ${esc(S.user.name.split(' ')[0])}</h1></div>
   <div class="form"><form data-form="password"><h2>Choose your own password</h2>
   <label>Temporary password<input id="current" name="current" type="password" autocomplete="current-password" required></label>
@@ -152,49 +156,59 @@ function nextDay(r) {
 }
 const CARDIO = ['Walk', 'Run', 'Cycle', 'Row', 'Swim', 'Cross trainer', 'Stairs', 'Class', 'Other'];
 
+const NEXT = '<svg viewBox="0 0 24 24" width="24" fill="none" stroke="currentColor" stroke-width="2.500" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>';
+const logList = (kind, rows, max, line, val) => (rows.length ? `<ul class="lines">${rows.slice(-max).reverse().map((x) => `<li class="between"><span>${line(x)}</span><span class="row"><strong class="num">${val(x)}</strong>${delBtn(kind, x.id, val(x) + ', ' + nice(x.date))}</span></li>`).join('')}</ul>` : '');
+
+async function session(id) {
+  const { record: r } = await api('client.home'), p = r.workoutPlan;
+  if (!p) return ['workout', title('Workout plan'), '<p class="empty">Your coach has not added a workout plan yet.</p>'];
+  const day = p.days.find((d) => d.id === id) ?? nextDay(r), saved = loadSets(day.id);
+  const last = (x) => r.workouts.flatMap((w) => w.entries.filter((e) => e.id === x.id).map((e) => ({ ...e, date: w.date }))).at(-1);
+  return ['workout', `<div class="hero"><a class="back" href="#workout">Back to plan</a><h1>${esc(day.name)}</h1><p>${esc(p.name)}</p></div>`, `<div class="stackd">      <form class="wide-gap" data-form="workout" data-day="${esc(day.id)}"><div class="cols">${day.exercises.map((x) => { const l = last(x); return `<section data-ex="${esc(x.id)}"><h2 style="margin:0">${esc(x.name)}</h2><p>${plural(x.sets, 'set')} of ${esc(x.reps)}${x.rest ? `, rest ${esc(x.rest)}` : ''}</p>${x.note ? `<p class="dim">${esc(x.note)}</p>` : ''}${x.video ? `<p><a href="${esc(x.video)}" target="_blank" rel="noopener noreferrer">Watch how</a></p>` : ''}${l ? `<p class="dim">Last time: ${l.sets.map(setText).join(', ')}</p>` : ''}
+      <div class="sets"><div class="set dim"><span>Set</span><span>kg</span><span>Reps</span><span>Done</span></div>${Array.from({ length: x.sets }, (_, i) => { const s = saved?.[x.id]?.[i] ?? {}, was = l?.sets[i] ?? l?.sets.at(-1), nm = `set ${i + 1} of ${esc(x.name)}`; return `<div class="set"><span>${i + 1}</span><input data-k="kg" type="number" inputmode="decimal" step="0.25" min="0" max="1000" aria-label="Weight in kg, ${nm}" value="${esc(s.kg ?? was?.kg ?? '')}"><input data-k="reps" type="number" inputmode="numeric" min="0" max="1000" aria-label="Reps, ${nm}" value="${esc(s.reps ?? (parseInt(x.reps) || ''))}"><button type="button" class="box" data-do="set" aria-pressed="${!!s.done}" aria-label="Done, ${nm}">${TICK}</button></div>`; }).join('')}</div></section>`; }).join('')}</div>
+    <label>How did it feel? <small>optional, your coach sees this</small><textarea id="notes" name="notes" maxlength="1000"></textarea></label><p class="err" role="alert"></p><div class="row"><button class="btn">Finish workout</button></div></form></div>`];
+}
+
 const screens = {
-  async today() {
-    const { record: r } = await api('client.home');
-    const t = today(), byDay = Object.fromEntries(r.steps.map((s) => [s.date, s.steps])), week = days(7), top = Math.max(r.goals.steps ?? 0, ...week.map((d) => byDay[d] ?? 0), 1);
-    const mins = total(r.cardio.filter((c) => c.date >= monday(t)), 'minutes'), w = r.weights.at(-1), weighed = w?.week === monday(t), next = nextDay(r), goal = r.goals.steps, now = byDay[t] ?? 0;
-    const doneToday = r.workouts.filter((x) => x.date === t);
-    return ['today', `<div class="steps"><div><h1 class="big" aria-label="${now} steps today">${n(now)}</h1><p>steps today${goal ? (now >= goal ? `, goal of ${n(goal)} reached` : `, ${n(goal - now)} to go`) : ''}</p>
-      <form data-form="steps"><label>Today's total<input id="steps" name="steps" type="number" inputmode="numeric" min="0" max="150000" required value="${byDay[t] ?? ''}"></label><button class="btn">Save</button></form></div>
-      <ol class="week" aria-label="Steps in the last 7 days">${week.map((d) => { const v = byDay[d] ?? 0; return `<li class="${d === t ? 'now' : ''}"><span>${v ? n(Math.round(v / 100) / 10) + 'k' : '–'}</span><i style="height:${(v / top) * 100}%"></i><span>${fmt(d, { weekday: 'short' })}</span></li>`; }).join('')}</ol></div>`,
-    `<div class="cols"><div class="stackd">
-      <section><h2>Workout</h2>${doneToday.length ? `<ul class="lines">${doneToday.map((x) => workoutLog(x)).join('')}</ul>` : next ? `<div class="panel"><h3>Next up: ${esc(next.name)}</h3><p class="dim">${next.exercises.map((e) => esc(e.name)).join(', ')}</p><p style="margin-top:14px"><a class="btn" href="#workout">Start workout</a></p></div>` : '<p class="empty dim">Your coach has not added a workout plan yet.</p>'}</section>
-      <section><h2>Meals</h2>${r.mealPlan ? `<ul class="lines">${r.mealPlan.meals.map((m) => `<li>${mealTick(r, m)}</li>`).join('')}</ul>` : '<p class="empty dim">Your coach has not added a meal plan yet.</p>'}</section>
-    </div><div class="stackd">
-      <section><h2>Weekly weigh-in</h2><form class="panel" data-form="weight"><p>${weighed ? `Logged this week: <strong>${n(w.kg)} kg</strong>. Saving again replaces it.` : w ? `Last time you were ${n(w.kg)} kg, on ${fmt(w.date)}.` : 'Your first weigh-in sets your starting point.'}</p>
-        <div class="two"><label>Weight (kg)<input id="kg" name="kg" type="number" inputmode="decimal" step="0.1" min="25" max="400" required></label><button class="btn">Save weight</button></div></form></section>
+  async workout(id) {
+    if (id) return session(id);
+    const { record: r } = await api('client.home'), t = today(), p = r.workoutPlan, next = nextDay(r);
+    const done = r.workouts.filter((x) => x.date === t), lastOf = (d) => r.workouts.filter((w) => w.plan_id === p.id && w.day_id === d.id).at(-1);
+    const byDay = Object.fromEntries(r.steps.map((s) => [s.date, s.steps])), week = days(7), goal = r.goals.steps, now = byDay[t] ?? 0, top = Math.max(goal ?? 0, ...week.map((d) => byDay[d] ?? 0), 1);
+    const mins = total(r.cardio.filter((c) => c.date >= monday(t)), 'minutes');
+    const hero = !p ? title('Workout plan', 'Your coach has not added a workout plan yet.')
+      : done.length ? title(`${esc(done.at(-1).day_name)} done`, `Next time: ${esc(next.name)}`)
+      : `<div class="hero"><p>Next workout</p><h1>${esc(next.name)}</h1><p>${next.exercises.map((e) => esc(e.name)).join(', ')}</p><a class="btn invert" href="#workout-${esc(next.id)}">Start workout</a></div>`;
+    return ['workout', hero, `<div class="stackd">
+      ${p ? `<section><h2>${esc(p.name)}</h2>${p.notes ? `<p class="notes" style="margin-bottom:12px">${esc(p.notes)}</p>` : ''}<ul class="lines">${p.days.map((d) => `<li><a class="go" href="#workout-${esc(d.id)}"><span><h3>${esc(d.name)}</h3><span class="dim">${plural(d.exercises.length, 'exercise')}${lastOf(d) ? `, last done ${ago(lastOf(d).date)}` : ''}</span></span>${NEXT}</a></li>`).join('')}</ul></section>` : ''}
+      <section class="steps"><div><h2>Steps today</h2><p class="big">${n(now)}</p><p>${goal ? (now >= goal ? `Goal of ${n(goal)} reached` : `${n(goal - now)} to go`) : 'Add your total from your phone or watch'}</p></div>
+        <ol class="week" aria-label="Steps in the last 7 days">${week.map((d) => { const v = byDay[d] ?? 0; return `<li class="${d === t ? 'now' : ''}"><span>${v ? n(Math.round(v / 100) / 10) + 'k' : '–'}</span><i style="height:${(v / top) * 100}%"></i><span>${fmt(d, { weekday: 'short' })}</span></li>`; }).join('')}</ol>
+        <form data-form="steps"><label>Today's total<input id="steps" name="steps" type="number" inputmode="numeric" min="0" max="150000" required value="${byDay[t] ?? ''}"></label><button class="btn">Save steps</button></form></section>
       <section><div class="between"><h2>Cardio this week</h2><span class="num">${n(mins)}${r.goals.cardio ? ` of ${n(r.goals.cardio)}` : ''} min</span></div>${r.goals.cardio ? `<div class="meter"><i style="width:${Math.min(100, (mins / r.goals.cardio) * 100)}%"></i></div>` : ''}
-        <form class="panel" data-form="cardio" style="margin-top:14px"><div class="two"><label>Activity<select id="type" name="type">${CARDIO.map((c) => `<option>${c}</option>`).join('')}</select></label><label>Minutes<input id="minutes" name="minutes" type="number" inputmode="numeric" min="1" max="1440" required></label><label>Distance (km) <small>optional</small><input id="km" name="km" type="number" inputmode="decimal" step="0.01" min="0" max="1000"></label></div><button class="btn">Add cardio</button></form></section>
-    </div></div>`];
+        <form class="panel" data-form="cardio" style="margin-top:14px"><label>Activity<select id="type" name="type">${CARDIO.map((c) => `<option>${c}</option>`).join('')}</select></label><div class="two"><label>Minutes<input id="minutes" name="minutes" type="number" inputmode="numeric" min="1" max="1440" required></label><label>Distance (km)<input id="km" name="km" type="number" inputmode="decimal" step="0.01" min="0" max="1000" placeholder="Optional"></label></div><button class="btn">Add cardio</button></form></section></div>`];
   },
   async meals() {
     const { record: r } = await api('client.home'), p = r.mealPlan;
     if (!p) return ['meals', title('Meal plan'), '<p class="empty">Your coach has not added a meal plan yet.</p>'];
     return ['meals', title(esc(p.name), macros(p.meals.flatMap((m) => m.items)) + ' a day'), `<div class="stackd">${p.notes ? `<p class="notes">${esc(p.notes)}</p>` : ''}<div class="cols">${p.meals.map((m) => `<section>${mealTick(r, m)}<ul class="lines" style="margin-top:8px">${m.items.map((i) => `<li class="between"><span>${esc(i.food)}<br><span class="dim">${esc(i.amount)}</span></span><span class="num dim">${n(i.kcal)} kcal</span></li>`).join('')}</ul><p class="dim" style="margin-top:8px">${macros(m.items)}</p></section>`).join('')}</div></div>`];
   },
-  async workout(id) {
-    const { record: r } = await api('client.home'), p = r.workoutPlan;
-    if (!p) return ['workout', title('Workout plan'), '<p class="empty">Your coach has not added a workout plan yet.</p>'];
-    const day = p.days.find((d) => d.id === id) ?? nextDay(r), saved = loadSets(day.id);
-    const last = (x) => r.workouts.flatMap((w) => w.entries.filter((e) => e.id === x.id).map((e) => ({ ...e, date: w.date }))).at(-1);
-    return ['workout', title(esc(day.name), esc(p.name)), `<div class="stackd">${p.days.length > 1 ? `<div class="row" role="group" aria-label="Choose a workout">${p.days.map((d) => `<a class="btn small ${d.id === day.id ? '' : 'plain'}" href="#workout-${esc(d.id)}" ${d.id === day.id ? 'aria-current="true"' : ''}>${esc(d.name)}</a>`).join('')}</div>` : ''}
-      ${p.notes ? `<p class="notes">${esc(p.notes)}</p>` : ''}
-      <form data-form="workout" data-day="${esc(day.id)}"><div class="cols">${day.exercises.map((x) => { const l = last(x); return `<section data-ex="${esc(x.id)}"><h2 style="margin:0">${esc(x.name)}</h2><p>${plural(x.sets, 'set')} of ${esc(x.reps)}${x.rest ? `, rest ${esc(x.rest)}` : ''}</p>${x.note ? `<p class="dim">${esc(x.note)}</p>` : ''}${x.video ? `<p><a href="${esc(x.video)}" target="_blank" rel="noopener noreferrer">Watch how</a></p>` : ''}${l ? `<p class="dim">Last time: ${l.sets.map(setText).join(', ')}</p>` : ''}
-        <div class="sets"><div class="set dim"><span>Set</span><span>kg</span><span>Reps</span><span>Done</span></div>${Array.from({ length: x.sets }, (_, i) => { const s = saved?.[x.id]?.[i] ?? {}, was = l?.sets[i] ?? l?.sets.at(-1), nm = `set ${i + 1} of ${esc(x.name)}`; return `<div class="set"><span>${i + 1}</span><input data-k="kg" type="number" inputmode="decimal" step="0.25" min="0" max="1000" aria-label="Weight in kg, ${nm}" value="${esc(s.kg ?? was?.kg ?? '')}"><input data-k="reps" type="number" inputmode="numeric" min="0" max="1000" aria-label="Reps, ${nm}" value="${esc(s.reps ?? (parseInt(x.reps) || ''))}"><button type="button" class="box" data-do="set" aria-pressed="${!!s.done}" aria-label="Done, ${nm}">${TICK}</button></div>`; }).join('')}</div></section>`; }).join('')}</div>
-      <label>How did it feel? <small>optional, your coach sees this</small><textarea id="notes" name="notes" maxlength="1000"></textarea></label><p class="err" role="alert"></p><div class="row"><button class="btn">Finish workout</button></div></form></div>`];
+  async weight() {
+    const { record: r } = await api('client.home'), w = r.weights, last = w.at(-1), weighed = last?.week === monday(today()), diff = w.length > 1 ? last.kg - w[0].kg : 0, goal = r.goals.kg;
+    return ['weight', last ? `<div class="hero"><p>${weighed ? 'This week' : `Last weigh-in, ${fmt(last.date)}`}</p><h1 class="big">${n(last.kg)} kg</h1><p>${[w.length > 1 && (Math.abs(diff) < 0.05 ? `No change since ${fmt(w[0].date)}` : `${n(Math.abs(diff))} kg ${diff < 0 ? 'down' : 'up'} since ${fmt(w[0].date)}`), goal && `target ${n(goal)} kg`].filter(Boolean).join(', ')}</p></div>` : title('Weight tracker', 'Your first weigh-in sets your starting point.'), `<div class="stackd">
+      <form class="panel" data-form="weight"><h2>${weighed ? "Change this week's weight" : "Log this week's weight"}</h2><div class="two"><label>Weight (kg)<input id="kg" name="kg" type="number" inputmode="decimal" step="0.1" min="25" max="400" required></label><button class="btn">Save weight</button></div></form>
+      ${last ? `<section><h2>Weekly weight (kg)</h2>${progressCharts(r).weight}</section><section><h2>Weigh-ins</h2>${logList('weights', w, 12, (x) => nice(x.date), (x) => n(x.kg) + ' kg')}</section>` : ''}</div>`];
   },
-  async progress() {
-    const { record: r } = await api('client.home'), c = progressCharts(r), w = r.weights, diff = w.length > 1 ? w.at(-1).kg - w[0].kg : 0;
-    const hist = (kind, rows, line, val) => `<ul class="lines">${rows.slice(-6).reverse().map((x) => `<li class="between"><span>${line(x)}</span><span class="row"><strong class="num">${val(x)}</strong>${delBtn(kind, x.id, val(x) + ', ' + nice(x.date))}</span></li>`).join('')}</ul>`;
-    return ['progress', title(w.length > 1 ? (Math.abs(diff) < 0.05 ? 'Your weight is steady' : `${n(Math.abs(diff))} kg ${diff < 0 ? 'down' : 'up'} since ${fmt(w[0].date)}`) : 'Your progress'), `<div class="cols">
-      <section><h2>Weight, weekly (kg)</h2>${c.weight}${hist('weights', w, (x) => nice(x.date), (x) => n(x.kg) + ' kg')}</section>
-      <section><h2>Steps, last 14 days</h2>${c.steps}${hist('steps', r.steps, (x) => nice(x.date), (x) => n(x.steps))}</section>
-      <section><h2>Cardio, minutes a week</h2>${c.cardio}${hist('cardio', r.cardio, (x) => `${esc(x.type)}<br><span class="dim">${nice(x.date)}${x.km ? `, ${n(x.km)} km` : ''}</span>`, (x) => x.minutes + ' min')}</section>
-      <section><h2>Workouts</h2>${r.workouts.length ? `<ul class="lines">${r.workouts.slice(-6).reverse().map((x) => workoutLog(x, true)).join('')}</ul>` : '<p class="empty dim">Finished workouts show up here.</p>'}</section></div>`];
+  async account() {
+    const { record: r } = await api('client.home'), g = r.goals, u = S.user, c = progressCharts(r);
+    const goals = [['Steps', g.steps && `${n(g.steps)} a day`], ['Cardio', g.cardio && `${n(g.cardio)} min a week`], ['Target weight', g.kg && `${n(g.kg)} kg`]].filter((x) => x[1]);
+    return ['account', title(esc(u.name), esc(u.email)), `<div class="stackd">
+      ${goals.length ? `<section><h2>My goals</h2><ul class="lines">${goals.map(([l, v]) => `<li class="between"><span>${l}</span><strong class="num">${v}</strong></li>`).join('')}</ul></section>` : ''}
+      <section><h2>My activity</h2>
+        <details class="fold"><summary>Steps</summary>${c.steps}${logList('steps', r.steps, 7, (x) => nice(x.date), (x) => n(x.steps))}</details>
+        <details class="fold"><summary>Cardio</summary>${c.cardio}${logList('cardio', r.cardio, 7, (x) => `${esc(x.type)}<br><span class="dim">${nice(x.date)}${x.km ? `, ${n(x.km)} km` : ''}</span>`, (x) => x.minutes + ' min')}</details>
+        <details class="fold"><summary>Finished workouts</summary>${r.workouts.length ? `<ul class="lines">${r.workouts.slice(-8).reverse().map((x) => workoutLog(x, true)).join('')}</ul>` : '<p class="empty dim">Finished workouts show up here.</p>'}</details></section>
+      <section><h2>Login</h2><details class="fold"><summary>Change password</summary><form data-form="password"><label>Current password<input id="current" name="current" type="password" autocomplete="current-password" required></label><label>New password <small>at least 8 characters</small><input id="next" name="next" type="password" autocomplete="new-password" minlength="8" required></label><p class="err" role="alert"></p><button class="btn">Save password</button></form></details></section>
+      <button class="btn plain" data-do="logout">Log out</button></div>`];
   },
 
   /* ---------- coach ---------- */
@@ -293,7 +307,7 @@ async function render({ keep = false } = {}) {
   }
 }
 // Some embedded frames refuse history changes; a plain hash change does the same job there.
-const setHash = (h) => { try { history.replaceState(null, '', location.pathname + h); } catch { location.hash = h; } };
+const setHash = (h) => { try { window.history.replaceState(null, '', location.pathname + h); } catch { location.hash = h; } };
 const go = (h) => { if (location.hash === '#' + h) render(); else location.hash = h; };
 
 /* ---------- dialogs ---------- */
@@ -353,11 +367,11 @@ async function squareLogo(file) {
 
 const submit = {
   async login(d) { Object.assign(S, await api('login', d)); setHash(''); render(); },
-  async password(d) { Object.assign(S, await api('changePassword', d)); render(); },
+  async password(d) { const first = S.user.mustChange; Object.assign(S, await api('changePassword', d)); if (!first) toast('Password changed'); render(); },
   async steps(d) { await api('client.logSteps', d); toast('Steps saved'); render({ keep: true }); },
   async weight(d) { await api('client.logWeight', d); toast('Weight saved'); render({ keep: true }); },
   async cardio(d) { await api('client.logCardio', d); toast('Cardio added'); render({ keep: true }); },
-  async workout(d, f) { await api('client.logWorkout', { dayId: f.dataset.day, sets: readSets(f), notes: d.notes }); try { localStorage.removeItem(setKey(f.dataset.day)); } catch { /* fine */ } toast('Workout saved. Nice work.'); go('today'); },
+  async workout(d, f) { await api('client.logWorkout', { dayId: f.dataset.day, sets: readSets(f), notes: d.notes }); try { localStorage.removeItem(setKey(f.dataset.day)); } catch { /* fine */ } toast('Workout saved. Nice work.'); go('workout'); },
   async plan() { await api('coach.savePlan', { kind: draft.kind, plan: draft.plan }); toast('Plan saved'); const k = draft.kind; draft = null; go(`${k}-plans`); },
   async addClient(d) { const c = await api('coach.addClient', d); showLogin(c); render({ keep: true }); },
   async saveClient(d, f) { await api('coach.saveClient', { ...d, id: f.dataset.id }); dlg.close(); toast('Saved'); render({ keep: true }); },
