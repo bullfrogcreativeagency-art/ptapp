@@ -17,9 +17,11 @@ export const schema = {
   sessions: { cols: { hash: 'text', user_id: 'int', expires: 'int' }, unique: [['hash']], index: [['user_id']] },
   settings: { cols: { key: 'text', value: 'text' }, unique: [['key']] },
   login_tries: { cols: { key: 'text', n: 'int', until: 'int' }, unique: [['key']] },
-  // Each client has their own plans. Rows with no client_id are older shared plans, kept so coaches can copy from them.
-  meal_plans: { cols: { client_id: 'int', coach_id: 'int', name: 'text', notes: 'text', meals: 'json' }, index: [['coach_id']] },
-  workout_plans: { cols: { client_id: 'int', coach_id: 'int', name: 'text', notes: 'text', days: 'json' }, index: [['coach_id']] },
+  exercises: { cols: { coach_id: 'int', name: 'text', video: 'text', active: 'int' }, index: [['coach_id']] },
+  // A plan starts on `week` (a Monday) and carries on until the client's next plan starts. An empty week means from the beginning.
+  // Rows with no client_id are older shared plans, kept so coaches can copy from them.
+  meal_plans: { cols: { client_id: 'int', coach_id: 'int', week: 'text', name: 'text', notes: 'text', meals: 'json' }, index: [['coach_id'], ['client_id']] },
+  workout_plans: { cols: { client_id: 'int', coach_id: 'int', week: 'text', name: 'text', notes: 'text', days: 'json' }, index: [['coach_id'], ['client_id']] },
   meal_logs: { cols: { client_id: 'int', date: 'text', plan_id: 'int', meal_id: 'text' }, unique: [['client_id', 'date', 'plan_id', 'meal_id']] },
   workout_logs: { cols: { client_id: 'int', date: 'text', plan_id: 'int', day_id: 'text', day_name: 'text', entries: 'json', notes: 'text' }, index: [['client_id', 'date']] },
   step_logs: { cols: { client_id: 'int', date: 'text', steps: 'int' }, unique: [['client_id', 'date']] },

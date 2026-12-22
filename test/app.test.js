@@ -24,9 +24,10 @@ async function firstLogin(c) {
   await b('changePassword', { current: c.password, next: 'my-own-password' });
   return b;
 }
-const squat = { id: 'sq', name: 'Squat', sets: 3, reps: '5' };
+const squat = { id: 'sq', name: 'Squat', sets: 3, reps: '5' }; // as first saved, before coaches had an exercise list
 const breakfast = { id: 'm1', name: 'Breakfast', items: [{ food: 'Oats', kcal: 200 }] };
 const wd = (new Date().getUTCDay() + 6) % 7, next = (wd + 1) % 7;
+const addDays = (d, k) => new Date(Date.parse(d) + k * 864e5).toISOString().slice(0, 10), week = addDays(today, -wd);
 
 before(async () => {
   store = fileStore(':memory:');
@@ -36,7 +37,7 @@ before(async () => {
 });
 after(() => server.close());
 
-let owner, coachA, coachB, client, clientId, dayId;
+let owner, coachA, coachB, client, clientId, dayId, lift1;
 test('owner adds coaches, who get their own logins and brands', async () => {
   const setup = { email: 'Owner@example.com', password: 'owner-password' };
   await browser()('login', setup, 503); // nobody can get in, or claim the app, before it is set up
@@ -54,33 +55,38 @@ test('owner adds coaches, who get their own logins and brands', async () => {
 test('coach creates a client with name and email, then writes a plan for them day by day', async () => {
   const c = await coachA('coach.addClient', { name: 'Cat', email: 'Cat@Example.com', notes: 'Bad knee' });
   clientId = c.id; client = await firstLogin(c);
-  await coachA('coach.saveDay', { id: clientId, kind: 'workout', weekdays: [wd, next], workout: { name: 'Legs', exercises: [squat] } });
-  await coachA('coach.saveDay', { id: clientId, kind: 'meal', weekdays: [wd, next], meals: [breakfast] });
-  await coachA('coach.saveDay', { id: clientId, kind: 'workout', weekdays: [next], workout: { exercises: [] } }); // rest day
-  await coachA('coach.savePlanNotes', { id: clientId, kind: 'meal', notes: 'Drink water' });
+  const { id: lib } = await coachA('coach.saveExercise', { name: 'Squat', video: 'https://example.com/squat' });
+  await coachA('coach.saveExercise', { name: 'squat' }, 409);
+  lift1 = { lib, sets: 3, reps: '5', kg: 60, rest: '90 sec' };
+  await coachA('coach.saveDay', { id: clientId, kind: 'workout', week, weekdays: [wd, next], workout: { name: 'Legs', exercises: [lift1] } });
+  await coachA('coach.saveDay', { id: clientId, kind: 'meal', week, weekdays: [wd, next], name: 'Lean', notes: 'Drink water', meals: [breakfast] });
+  await coachA('coach.saveDay', { id: clientId, kind: 'workout', week, weekdays: [next], workout: { exercises: [] } }); // rest day
   await coachA('coach.saveTargets', { id: clientId, stepGoal: 9000, cardioGoal: '', targetKg: 70 });
   await coachA('coach.saveClient', { id: clientId, name: 'Cat', email: 'cat@example.com', notes: 'Bad knee' });
   const { record } = await client('client.home');
-  assert.deepEqual(record.workoutPlan.days.map((d) => [d.weekdays, d.name]), [[[wd], 'Legs']]);
-  assert.deepEqual(record.mealPlan.meals.map((m) => m.day).sort(), [wd, next].sort());
-  assert.equal(record.mealPlan.notes, 'Drink water');
+  assert.deepEqual(record.workoutPlans[0].days.map((d) => [d.weekdays, d.name]), [[[wd], 'Legs']]);
+  assert.deepEqual(record.mealPlans[0].meals.map((m) => m.day).sort(), [wd, next].sort());
+  assert.equal(record.mealPlans[0].notes, 'Drink water');
   assert.deepEqual(record.goals, { steps: 9000, cardio: null, kg: 70 });
+  const x = record.workoutPlans[0].days[0].exercises[0];
+  assert.deepEqual([x.name, x.kg, x.sets, x.reps, x.video], ['Squat', 60, 3, '5', 'https://example.com/squat']);
+  assert.equal(record.mealPlans[0].name, 'Lean');
   assert.ok(!JSON.stringify(record).includes('Bad knee'));
-  dayId = record.workoutPlan.days[0].id;
-  await coachA('coach.saveDay', { id: clientId, kind: 'workout', weekdays: [wd], workout: { name: 'Legs', exercises: [squat] } });
-  assert.equal((await client('client.home')).record.workoutPlan.days[0].id, dayId); // editing a day keeps what was logged against it
-  await coachA('coach.saveDay', { id: clientId, kind: 'workout', weekdays: [7], workout: { exercises: [squat] } }, 400);
+  dayId = record.workoutPlans[0].days[0].id;
+  await coachA('coach.saveDay', { id: clientId, kind: 'workout', week, weekdays: [wd], workout: { name: 'Legs', exercises: [lift1] } });
+  assert.equal((await client('client.home')).record.workoutPlans[0].days[0].id, dayId); // editing a day keeps what was logged against it
+  await coachA('coach.saveDay', { id: clientId, kind: 'workout', week, weekdays: [7], workout: { exercises: [lift1] } }, 400);
   await coachA('coach.addClient', { name: 'Dup', email: 'cat@example.com' }, 409);
 });
 test('copying a plan gives the other client their own copy', async () => {
   const o = await coachA('coach.addClient', { name: 'Fay', email: 'fay@example.com' });
   const { copyFrom } = await coachA('coach.client', { id: o.id });
-  assert.deepEqual(copyFrom.workout.map((p) => p.name), ['Cat']);
-  await coachA('coach.copyPlan', { id: o.id, kind: 'workout', from: copyFrom.workout[0].id });
-  await coachA('coach.saveDay', { id: o.id, kind: 'workout', weekdays: [wd], workout: { name: 'Changed', exercises: [squat] } });
-  assert.equal((await client('client.home')).record.workoutPlan.days[0].name, 'Legs');
-  assert.equal((await coachA('coach.client', { id: o.id })).record.workoutPlan.days[0].name, 'Changed');
-  await coachB('coach.copyPlan', { id: clientId, kind: 'workout', from: copyFrom.workout[0].id }, 404);
+  assert.deepEqual(copyFrom.workout.map((p) => p.client), ['Cat']);
+  await coachA('coach.copyPlan', { id: o.id, kind: 'workout', week, from: copyFrom.workout[0].id });
+  await coachA('coach.saveDay', { id: o.id, kind: 'workout', week, weekdays: [wd], workout: { name: 'Changed', exercises: [lift1] } });
+  assert.equal((await client('client.home')).record.workoutPlans[0].days[0].name, 'Legs');
+  assert.equal((await coachA('coach.client', { id: o.id })).record.workoutPlans[0].days[0].name, 'Changed');
+  await coachB('coach.copyPlan', { id: clientId, kind: 'workout', week, from: copyFrom.workout[0].id }, 404);
   await coachA('coach.deleteClient', { id: o.id });
   assert.equal(store.find('workout_plans', { client_id: o.id }).length, 0);
 });
@@ -89,7 +95,7 @@ test('client logs steps, cardio, meals, a workout and one weight per week', asyn
   await client('client.logCardio', { type: 'Run', minutes: 30, km: 5 });
   await client('client.logWeight', { kg: 80 }); await client('client.logWeight', { kg: 79.5 });
   await client('client.toggleMeal', { mealId: 'm1', done: true }); await client('client.toggleMeal', { mealId: 'm1', done: true });
-  const lift = (sets, more) => ['client.logExercise', { dayId, exerciseId: 'sq', sets, ...more }];
+  const lift = (sets, more) => ['client.logExercise', { dayId, exerciseId: 'ex1', sets, ...more }];
   await client('client.workoutNote', { dayId, notes: 'x' }, 400);
   await client(...lift([{ kg: 55 }]));
   await client(...lift([{ kg: 60, reps: 5, rest: 90 }, { kg: '62.5', reps: '', rest: '' }, { kg: '', reps: '', rest: '' }]));
@@ -108,9 +114,34 @@ test('client logs steps, cardio, meals, a workout and one weight per week', asyn
   const [s] = (await coachA('coach.clients')).clients;
   assert.equal(s.cardio, 30); assert.equal(s.weighedIn, true);
 });
+test('a new week can have its own plan, and earlier weeks keep theirs', async () => {
+  const save = (w, name, want) => coachA('coach.saveDay', { id: clientId, kind: 'workout', week: w, weekdays: [wd], name, workout: { name: 'Push day A', exercises: [lift1] } }, want);
+  const plans = async () => (await client('client.home')).record.workoutPlans.map((p) => [p.week, p.name]);
+  await save(addDays(week, 7), 'Block 2');
+  assert.deepEqual(await plans(), [[week, ''], [addDays(week, 7), 'Block 2']]);
+  await save(addDays(week, -7), 'Rewrite', 400); await save(addDays(week, 1), 'Not a Monday', 400);
+  // This week repeating an older plan: changing it moves this week's logs across and leaves the older plan alone.
+  const [p] = store.find('workout_plans', { client_id: clientId, week }), log = store.get('workout_logs', { client_id: clientId });
+  store.update('workout_plans', p.id, { week: '' });
+  await save(week, 'Block 1');
+  assert.deepEqual(await plans(), [['', ''], [week, 'Block 1'], [addDays(week, 7), 'Block 2']]);
+  const moved = store.get('workout_logs', { id: log.id });
+  assert.notEqual(moved.plan_id, p.id); assert.equal(moved.day_id, dayId);
+});
+test('exercises can be renamed and removed without breaking plans', async () => {
+  await coachA('coach.saveExercise', { id: lift1.lib, name: 'Back squat' });
+  await coachA('coach.removeExercise', { id: lift1.lib });
+  assert.equal((await client('client.home')).record.workoutPlans.at(-1).days[0].exercises[0].name, 'Back squat');
+  await coachB('coach.saveExercise', { id: lift1.lib, name: 'Mine' }, 404); await coachB('coach.removeExercise', { id: lift1.lib }, 404);
+  assert.equal((await coachB('coach.exercises')).exercises.length, 0);
+  const bob = await coachB('coach.addClient', { name: 'Gil', email: 'gil@example.com' });
+  await coachB('coach.saveDay', { id: bob.id, kind: 'workout', week, weekdays: [0], workout: { exercises: [lift1] } }, 400);
+  await coachB('coach.deleteClient', { id: bob.id });
+  assert.equal((await coachA('coach.saveExercise', { name: 'back squat' })).id, lift1.lib); // adding it again brings the same one back
+});
 test('nobody can reach another coach\'s clients or plans', async () => {
   assert.equal((await coachB('coach.clients')).clients.length, 0);
-  for (const op of ['client', 'saveClient', 'resetClient', 'deleteClient', 'setClientActive', 'saveTargets', 'savePlanNotes', 'saveDay', 'copyPlan']) await coachB('coach.' + op, { id: clientId, name: 'X', email: 'x@example.com', kind: 'meal', weekdays: [0], meals: [], from: 1 }, 404);
+  for (const op of ['client', 'saveClient', 'resetClient', 'deleteClient', 'setClientActive', 'saveTargets', 'saveDay', 'copyPlan']) await coachB('coach.' + op, { id: clientId, name: 'X', email: 'x@example.com', kind: 'meal', week, weekdays: [0], meals: [], from: 1 }, 404);
   await client('coach.clients', {}, 404); await client('owner.coaches', {}, 404); await coachA('owner.coaches', {}, 404); await owner('coach.clients', {}, 404);
   await browser()('client.home', {}, 401);
   for (const op of ['constructor', 'client.constructor', '__proto__.x', 'client.__proto__']) await client(op, {}, 404);
@@ -124,7 +155,7 @@ test('one client cannot delete another client\'s entries', async () => {
   assert.equal((await client('client.home')).record.steps.length, 0);
 });
 test('bad links and logos are refused', async () => {
-  await coachA('coach.saveDay', { id: clientId, kind: 'workout', weekdays: [0], workout: { exercises: [{ ...squat, video: 'javascript:alert(1)' }] } }, 400);
+  await coachA('coach.saveExercise', { name: 'Bad', video: 'javascript:alert(1)' }, 400);
   await coachA('coach.saveBrand', { brand: 'A', color: '#112233', logo: 'data:image/svg+xml;base64,AAAA' }, 400);
   await coachA('coach.saveBrand', { brand: 'A', color: 'red;}' }, 400);
 });
@@ -166,7 +197,7 @@ test('data from the first version is carried over', () => {
   const w = old.insert('workout_plans', { coach_id: 1, name: 'Shared', notes: 'n', days: [{ id: 'a', name: 'A', weekdays: [0, 3], exercises: [squat] }, { id: 'b', name: 'B', exercises: [squat] }] });
   const m = old.insert('meal_plans', { coach_id: 1, name: 'Food', notes: '', meals: [breakfast] });
   const [c1, c2] = ['x', 'y'].map((e) => old.insert('users', { role: 'client', coach_id: 1, name: e, email: e, workout_plan_id: w, meal_plan_id: m }));
-  old.insert('workout_logs', { client_id: c1, date: today, plan_id: w, day_id: 'a', day_name: 'A', entries: [], notes: '' });
+  old.insert('workout_logs', { client_id: c1, date: today, plan_id: w, day_id: 'a', day_name: 'A', entries: [{ id: 'sq', name: 'Squat', sets: [{ kg: 50 }] }], notes: '' });
   old.insert('meal_logs', { client_id: c1, date: today, plan_id: m, meal_id: 'm1' });
   createCore({ store: old, crypto }); createCore({ store: old, crypto }); // the second start changes nothing
   const [u1, u2] = [c1, c2].map((id) => old.get('users', { id }));
@@ -175,5 +206,8 @@ test('data from the first version is carried over', () => {
   assert.equal(p.client_id, c1); assert.deepEqual(p.days.map((d) => [d.name, d.weekdays[0]]), [['A', 0], ['B', 1], ['A', 3]]); assert.equal(p.days[0].id, 'a');
   assert.equal(old.get('meal_plans', { id: u1.meal_plan_id }).meals.length, 7);
   assert.equal(old.get('workout_logs', { client_id: c1 }).plan_id, u1.workout_plan_id); assert.equal(old.get('meal_logs', { client_id: c1 }).plan_id, u1.meal_plan_id);
+  const lib = old.find('exercises'); assert.deepEqual(lib.map((e) => [e.coach_id, e.name]), [[1, 'Squat']]);
+  assert.ok(p.days.every((d) => d.exercises[0].id === `ex${lib[0].id}` && d.exercises[0].lib === lib[0].id));
+  assert.equal(old.get('workout_logs', { client_id: c1 }).entries[0].id, `ex${lib[0].id}`);
   assert.equal(old.find('workout_plans').length, 3); // the shared plan is still there to copy from
 });
