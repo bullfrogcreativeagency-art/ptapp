@@ -53,9 +53,11 @@ const SESSION_DAYS = 60;
  * Brings plans saved by earlier versions up to date: one workout and one list of meals per weekday, and a plan of its own
  * for every client. Safe to run on every start. The old shared plans stay, so nothing a coach wrote is lost.
  */
-export function upgrade(store, newId) {
+export function upgrade(store, newId, today) {
   upgradeDays(store, newId);
   upgradeExercises(store);
+  upgradeSets(store);
+  upgradeWeeks(store, today);
 }
 function upgradeDays(store, newId) {
   const shared = store.find('users', { role: 'client' }).flatMap((c) => [['workout_plans', 'workout_plan_id', 'workout_logs'], ['meal_plans', 'meal_plan_id', 'meal_logs']].map((k) => [c, ...k]))
@@ -105,12 +107,44 @@ function upgradeExercises(store) {
   });
 }
 
+// Every set has its own reps and kg. Earlier versions kept one line for all sets, plus any different ones in `more`.
+const setsOf = (x) => (Array.isArray(x.sets) ? x.sets : isActivity(x.unit) ? [] : [x, ...(x.more ?? [])].flatMap((g) => Array.from({ length: Number(g.sets) || 0 }, () => ({ reps: g.reps, kg: g.kg ?? null }))));
+function upgradeSets(store) {
+  const old = store.find('workout_plans').filter((p) => p.days.some((d) => d.exercises.some((x) => !Array.isArray(x.sets))));
+  if (old.length) store.transaction(() => { for (const p of old) store.update('workout_plans', p.id, { days: p.days.map((d) => ({ ...d, exercises: d.exercises.map(({ reps, kg, more, ...x }) => ({ ...x, sets: setsOf({ ...x, reps, kg, more }) })) })) }); });
+}
+
+/**
+ * Workout plans used to repeat until the next one. Now each week has its own, so this gives every week that was repeating,
+ * up to and including this one, a copy of what the client saw. What they logged moves with it. Runs once.
+ */
+function upgradeWeeks(store, today) {
+  if (store.get('settings', { key: 'weekly_workouts' })) return;
+  store.transaction(() => {
+    const now = mondayOf(today);
+    for (const c of store.find('users', { role: 'client' })) {
+      const plans = store.find('workout_plans', { client_id: c.id }).sort((a, b) => ((a.week ?? '') < (b.week ?? '') ? -1 : 1)), logs = store.find('workout_logs', { client_id: c.id });
+      plans.forEach((plan, i) => {
+        const { id, ...row } = plan, end = plans[i + 1]?.week ?? addDays(now, 7), mine = logs.filter((l) => l.plan_id === id);
+        const weeks = new Set(mine.map((l) => mondayOf(l.date))); // a plan with no start date is copied only to weeks it was used in, and this one
+        weeks.add(now);
+        if (plan.week) for (let w = addDays(plan.week, 7); w < now; w = addDays(w, 7)) weeks.add(w);
+        for (const week of [...weeks].sort()) if (week > (plan.week ?? '') && week < end && week <= now && plan.days.length) {
+          const copy = store.insert('workout_plans', { ...row, week });
+          for (const l of mine) if (mondayOf(l.date) === week) store.update('workout_logs', l.id, { plan_id: copy });
+        }
+      });
+    }
+    store.insert('settings', { key: 'weekly_workouts', value: today });
+  });
+}
+
 /**
  * @param store   data store (see store-sqlite.js)
  * @param crypto  { hash(pw), verify(pw, stored), token(), digest(token), password(), id() }
  */
 export function createCore({ store, crypto, now = () => new Date() }) {
-  upgrade(store, crypto.id);
+  upgrade(store, crypto.id, iso(now()));
   const validDate = (v) => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) && !Number.isNaN(Date.parse(v)) && iso(new Date(v)) === v;
   // The phone knows its own local date; accept it when it is within a day of the server's.
   const todayOf = (b) => {
@@ -168,12 +202,14 @@ export function createCore({ store, crypto, now = () => new Date() }) {
   const PLAN = { meal: ['meal_plans', 'meal_logs', 'meals'], workout: ['workout_plans', 'workout_logs', 'days'] };
   const kindOf = (k) => (Object.hasOwn(PLAN, k) ? PLAN[k] : fail('Unknown plan type.'));
   const plansOf = (c, kind) => store.find(kindOf(kind)[0], { client_id: c.id }).map((p) => ({ ...p, week: p.week ?? '' })).sort((a, b) => (a.week < b.week ? -1 : 1));
-  const planFor = (c, kind, date) => plansOf(c, kind).filter((p) => p.week <= mondayOf(date)).at(-1) ?? null;
+  // A workout plan is for one week. A meal plan runs until the next one starts.
+  const planFor = (c, kind, date) => plansOf(c, kind).filter((p) => (kind === 'workout' ? p.week === mondayOf(date) : p.week <= mondayOf(date))).at(-1) ?? null;
   // Names and videos come from the coach's exercise list, so a correction there shows in every plan.
-  const withExercises = (plans, coach_id) => {
+  const named = (coach_id) => {
     const libs = new Map(store.find('exercises', { coach_id }).map((e) => [e.id, e]));
-    return plans.map((p) => ({ ...p, days: p.days.map((d) => ({ ...d, exercises: d.exercises.map((x) => ({ ...x, name: libs.get(x.lib)?.name ?? x.name, video: libs.get(x.lib)?.video ?? '' })) })) }));
+    return (exercises) => exercises.map((x) => ({ ...x, name: libs.get(x.lib)?.name ?? x.name, video: libs.get(x.lib)?.video ?? '' }));
   };
+  const withExercises = (plans, coach_id) => { const names = named(coach_id); return plans.map((p) => ({ ...p, days: p.days.map((d) => ({ ...d, exercises: names(d.exercises) })) })); };
   // The week being planned: this week or a later one. Past weeks stay as they were.
   const weekOf = (b) => {
     const now = mondayOf(todayOf(b));
@@ -181,7 +217,7 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     if (b.week < now) fail('Past weeks cannot be changed.');
     return b.week;
   };
-  // Changing a week that was repeating an earlier plan gives it a plan of its own. What the client logged from then on moves with it.
+  // Changing a week that was repeating an earlier meal plan gives it a plan of its own. What the client logged from then on moves with it.
   function savePlan(u, c, kind, week, patch) {
     const [table, logs, field] = kindOf(kind), old = planFor(c, kind, week);
     if (old?.week === week) return store.update(table, old.id, patch);
@@ -200,22 +236,20 @@ export function createCore({ store, crypto, now = () => new Date() }) {
         .map(([k, l, max]) => [k, number(i[k], l, 0, max, { required: false }) ?? 0])),
     })),
   }));
-  // Extras are saved only when used, so a plain exercise stays sets, reps, kg, rest and note.
+  // Extras are saved only when used, so a plain exercise stays sets, rest and note.
   function cleanTarget(x) {
     const unit = x.unit || '', variation = text(x.variation, 'Variation', 40, false), note = text(x.note, 'Note', 300, false);
     if (!UNITS.includes(unit)) fail('Unknown target type.');
     const extras = { ...(unit && { unit }), ...(variation && { variation }) };
     if (isActivity(unit)) return {
-      sets: 1, reps: '', kg: null, rest: '', note, ...extras, mins: number(x.mins, 'Minutes', 0, 1440, { whole: true, required: false }),
+      sets: [], rest: '', note, ...extras, mins: number(x.mins, 'Minutes', 0, 1440, { whole: true, required: false }),
       ...(unit === 'cardio' && { far: number(x.far, 'Distance', 0, 100000, { required: false }), dist: x.dist === 'm' ? 'm' : 'km' }),
     };
-    const target = (g) => ({
-      sets: number(g.sets, 'Sets', 1, MAX_SETS, { whole: true }), reps: text(String(g.reps ?? ''), unit === 'timed' ? 'Seconds' : 'Reps', 20),
-      kg: hasLoad(unit) ? number(g.kg, unit === 'pin' ? 'Pin' : 'Weight', 0, 1000, { required: false }) : null,
-    });
-    const first = target(x), more = list(x.more, 'Different sets', 10).map(target);
-    if ([first, ...more].reduce((k, g) => k + g.sets, 0) > MAX_SETS) fail(`An exercise can have ${MAX_SETS} sets at most.`);
-    return { ...first, rest: text(x.rest, 'Rest', 20, false), note, ...extras, ...(more.length && { more }) };
+    const sets = list(setsOf(x), 'Sets', MAX_SETS).map((s) => ({
+      reps: text(String(s?.reps ?? ''), unit === 'timed' ? 'Seconds for every set' : 'Reps for every set', 20), kg: hasLoad(unit) ? number(s?.kg, unit === 'pin' ? 'Pin' : 'Weight', 0, 1000, { required: false }) : null,
+    }));
+    if (!sets.length) fail('Every exercise needs at least one set.');
+    return { sets, rest: text(x.rest, 'Rest', 20, false), note, ...extras };
   }
   // What a client can log for each kind of target.
   const cleanSet = (s, unit) => (unit === 'mobility' ? { mins: number(s?.mins, 'Minutes', 0, 1440, { whole: true, required: false }) }
@@ -244,7 +278,7 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     return {
       steps: recent('step_logs'), cardio: [...recent('cardio_logs'), ...planned].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), workouts, meals: recent('meal_logs'),
       weights: store.find('weight_logs', { client_id: c.id }).sort((a, b) => (a.week < b.week ? -1 : 1)),
-      mealPlans: current(plansOf(c, 'meal'), from), workoutPlans: withExercises(current(plansOf(c, 'workout'), from), c.coach_id),
+      mealPlans: current(plansOf(c, 'meal'), from), workoutPlans: withExercises(plansOf(c, 'workout').filter((p) => p.week >= from), c.coach_id),
       goals: { steps: c.step_goal, cardio: c.cardio_goal, kg: c.target_kg },
     };
   }
@@ -318,16 +352,28 @@ export function createCore({ store, crypto, now = () => new Date() }) {
 
   // Plans this coach can copy into a client's week: other clients' plans, and shared plans from before each client had their own.
   function sources(u, c) {
-    const names = new Map(store.find('users', { coach_id: u.coach_id, role: 'client' }).map((x) => [x.id, x.name]));
+    const names = new Map(store.find('users', { coach_id: u.coach_id, role: 'client' }).map((x) => [x.id, x.name])), seen = {};
+    // Workouts are written every week, so only a client's latest few are offered.
+    const recent = (p, kind) => kind === 'meal' || p.client_id == null || (p.week && (seen[p.client_id] = (seen[p.client_id] ?? 0) + 1) <= 6);
     return Object.fromEntries(Object.entries(PLAN).map(([kind, [table, , field]]) => [kind, store.find(table, { coach_id: u.coach_id }).filter((p) => p[field].length)
-      .map((p) => ({ id: p.id, own: p.client_id === c.id, client: names.get(p.client_id) ?? '', name: p.name, week: p.week ?? '' })).sort((a, b) => b.own - a.own || a.client.localeCompare(b.client) || (a.week < b.week ? 1 : -1))]));
+      .sort((a, b) => ((a.week ?? '') < (b.week ?? '') ? 1 : -1)).filter((p) => recent(p, kind)).map((p) => ({ id: p.id, own: p.client_id === c.id, client: names.get(p.client_id) ?? '', name: p.name, week: p.week ?? '' }))
+      .sort((a, b) => b.own - a.own || a.client.localeCompare(b.client) || (a.week < b.week ? 1 : -1))]));
   }
+  // Every time a client logged an exercise, newest first.
+  const libOf = (id) => /^ex\d+/.exec(id)?.[0];
+  const logsOf = (c) => store.find('workout_logs', { client_id: c.id }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
+  // The last time each exercise was logged, for ones too long ago to be in the client's record.
+  function longAgo(c, today) {
+    const from = addDays(mondayOf(today), -84), seen = new Set();
+    return logsOf(c).filter((l) => l.date < from).flatMap((l) => l.entries.filter((e) => { const k = `${libOf(e.id)} ${(e.variation ?? '').toLowerCase()}`; return e.sets.length && !seen.has(k) && seen.add(k); }).map((e) => ({ date: l.date, entries: [e] }))).reverse();
+  }
+  const savedDays = (u, c) => { const names = named(u.coach_id); return store.find('saved_days', { client_id: c.id }).map((d) => ({ id: d.id, name: d.name, exercises: names(d.exercises) })).sort((a, b) => a.name.localeCompare(b.name)); };
   const video = (v) => { const s = text(v, 'Video link', 400, false); if (s && !/^https:\/\//i.test(s)) fail('Video links need to start with https://'); return s; };
   const coach = {
     clients: (b, u) => ({ clients: store.find('users', { coach_id: u.coach_id, role: 'client' }).map((c) => summary(c, todayOf(b))) }),
     client(b, u) {
       const c = ownClient(u, b.id);
-      return { client: { ...summary(c, todayOf(b)), notes: c.notes }, record: clientRecord(c, todayOf(b)), copyFrom: sources(u, c), exercises: coach.exercises(b, u).exercises };
+      return { client: { ...summary(c, todayOf(b)), notes: c.notes }, record: clientRecord(c, todayOf(b)), copyFrom: sources(u, c), exercises: coach.exercises(b, u).exercises, saved: savedDays(u, c), longAgo: longAgo(c, todayOf(b)) };
     },
     async addClient(b, u) {
       const name = text(b.name, 'Name', 80), goals = goalsFrom(b), notes = notesFrom(b);
@@ -385,8 +431,20 @@ export function createCore({ store, crypto, now = () => new Date() }) {
         const d = cleanWorkout(u, b.workout ?? {}, w, old.find((x) => dayOf(x) === w)?.id ?? crypto.id());
         return d.exercises.length ? [d] : [];
       });
+      // Kept for this client to reuse, if asked. Keeping one with the same name replaces it.
+      if (b.kind === 'workout' && b.keep === true && added.length) {
+        const name = text(b.workout.name, 'A name for this day', 60), row = { name, exercises: added[0].exercises };
+        const same = store.find('saved_days', { client_id: c.id }).find((d) => d.name.toLowerCase() === name.toLowerCase());
+        if (same) store.update('saved_days', same.id, row); else store.insert('saved_days', { client_id: c.id, coach_id: u.coach_id, ...row });
+      }
       savePlan(u, c, b.kind, week, { name: text(b.name, 'Plan name', 80, false), notes: notesFrom(b), [field]: [...kept, ...added].sort((p, q) => (dayOf(p) ?? 7) - (dayOf(q) ?? 7)) });
       return {};
+    },
+    removeSavedDay(b, u) { store.remove('saved_days', { id: Number(b.saved), client_id: ownClient(u, b.id).id }); return {}; },
+    // Everything a client has logged for one exercise.
+    history(b, u) {
+      const c = ownClient(u, b.id), lib = `ex${Number(b.lib)}`;
+      return { times: logsOf(c).flatMap((l) => l.entries.filter((e) => libOf(e.id) === lib && e.sets.length).map((entry) => ({ date: l.date, entry }))).slice(0, 40) };
     },
     copyPlan(b, u) {
       const c = ownClient(u, b.id), [table, , field] = kindOf(b.kind), week = weekOf(b);

@@ -18,9 +18,11 @@ export const schema = {
   settings: { cols: { key: 'text', value: 'text' }, unique: [['key']] },
   login_tries: { cols: { key: 'text', n: 'int', until: 'int' }, unique: [['key']] },
   exercises: { cols: { coach_id: 'int', name: 'text', video: 'text', active: 'int' }, index: [['coach_id']] },
-  // A plan starts on `week` (a Monday) and carries on until the client's next plan starts. An empty week means from the beginning.
+  // `week` is a Monday. A workout plan is for that week only. A meal plan carries on until the client's next one starts, and an empty week means from the beginning.
   // Rows with no client_id are older shared plans, kept so coaches can copy from them.
   meal_plans: { cols: { client_id: 'int', coach_id: 'int', week: 'text', name: 'text', notes: 'text', meals: 'json' }, index: [['coach_id'], ['client_id']] },
+  // A day a coach keeps for one client, to drop into any week. Plans take a copy, so changing one never changes the other.
+  saved_days: { cols: { client_id: 'int', coach_id: 'int', name: 'text', exercises: 'json' }, index: [['client_id']] },
   workout_plans: { cols: { client_id: 'int', coach_id: 'int', week: 'text', name: 'text', notes: 'text', days: 'json' }, index: [['coach_id'], ['client_id']] },
   meal_logs: { cols: { client_id: 'int', date: 'text', plan_id: 'int', meal_id: 'text' }, unique: [['client_id', 'date', 'plan_id', 'meal_id']] },
   // done: 0 while a workout is under way, 1 once complete. Empty on logs from before workouts were marked complete, which count as complete.
@@ -30,4 +32,4 @@ export const schema = {
   weight_logs: { cols: { client_id: 'int', week: 'text', date: 'text', kg: 'real' }, unique: [['client_id', 'week']] },
 };
 
-export const CLIENT_TABLES = ['meal_logs', 'workout_logs', 'step_logs', 'cardio_logs', 'weight_logs', 'meal_plans', 'workout_plans'];
+export const CLIENT_TABLES = ['meal_logs', 'workout_logs', 'step_logs', 'cardio_logs', 'weight_logs', 'meal_plans', 'workout_plans', 'saved_days'];
