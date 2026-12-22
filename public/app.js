@@ -1,0 +1,403 @@
+// The whole interface: login, gym owner, coach and client screens.
+// window.PT_API is set only by the demo, which runs the same rules in the browser.
+const call = window.PT_API ?? (async (op, body) => {
+  let r;
+  try { r = await fetch('/api/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); } catch { throw new Error('No connection. Check your internet and try again.'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: r.status });
+  return data;
+});
+const api = (op, body = {}) => call(op, { today: today(), ...body });
+
+/* ---------- small helpers ---------- */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const pad = (n) => String(n).padStart(2, '0');
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => iso(new Date());
+const at = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const plus = (s, n) => { const d = at(s); d.setDate(d.getDate() + n); return iso(d); };
+const monday = (s) => plus(s, -((at(s).getDay() + 6) % 7));
+const fmt = (s, o = { day: 'numeric', month: 'short' }) => at(s).toLocaleDateString('en-GB', o);
+const nice = (s) => (s === today() ? 'Today' : s === plus(today(), -1) ? 'Yesterday' : fmt(s, { weekday: 'short', day: 'numeric', month: 'short' }));
+const n = (v) => Number(v).toLocaleString('en-GB', { maximumFractionDigits: 1 });
+const total = (a, k) => a.reduce((s, x) => s + (Number(x[k]) || 0), 0);
+const signed = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + n(Math.abs(v));
+const plural = (c, w) => `${n(c)} ${w}${c === 1 ? '' : 's'}`;
+const uid = () => Math.random().toString(36).slice(2, 10);
+const TICK = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5l4 4 8-9"/></svg>';
+const icon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const I = {
+  today: icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  meals: icon('<path d="M6 3v7a2 2 0 004 0V3M8 12v9M17 3c-2 1-3 4-3 7h3zM17 10v11"/>'),
+  workout: icon('<path d="M7 7v10M3.5 9.500v5M17 7v10M20.500 9.500v5M7 12h10"/>'),
+  progress: icon('<path d="M4 4v16h16M8 15l4-5 3 3 5-7"/>'),
+  people: icon('<circle cx="9" cy="8" r="3.500"/><path d="M3 20c0-4 2.500-6 6-6s6 2 6 6M16 5a3.500 3.500 0 010 6.500M18 15c2 .8 3 2.500 3 5"/>'),
+  brand: icon('<path d="M4 20l4-1L19 8l-3-3L5 16zM13 8l3 3"/>'),
+};
+
+/* ---------- brand colour ---------- */
+const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const lum = (h) => { const [r, g, b] = rgb(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const mix = (a, b, t) => { const A = rgb(a), B = rgb(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
+const readable = (c, bg, toward) => { for (let t = 0; t <= 1; t += 0.1) { const m = mix(c, toward, t); if (contrast(m, bg) >= 3) return m; } return toward; };
+function paint(b) {
+  const c = b?.color ?? '#22252b', s = document.documentElement.style;
+  s.setProperty('--brand', c);
+  s.setProperty('--on', contrast(c, '#ffffff') >= contrast(c, '#111111') ? '#ffffff' : '#111111');
+  // Charts and focus rings use the brand colour, shifted only as far as needed to stay visible.
+  s.setProperty('--mark', `light-dark(${readable(c, '#f1f1ef', '#111111')}, ${readable(c, '#1e2023', '#ffffff')})`);
+  if (!window.PT_API) document.title = b?.brand ?? 'Coaching app';
+}
+
+/* ---------- state ---------- */
+const slug = window.PT_API ? null : /^\/p\/([a-z0-9-]+)/.exec(location.pathname)?.[1];
+let S = { user: null, brand: null };
+let draft = null; // plan being edited
+let view = 0; // guards against a slow screen painting over a newer one
+
+const NAV = {
+  owner: [['coaches', 'Coaches', I.people]],
+  coach: [['clients', 'Clients', I.people], ['meal-plans', 'Meal plans', I.meals], ['workout-plans', 'Workouts', I.workout], ['branding', 'Branding', I.brand]],
+  client: [['today', 'Today', I.today], ['meals', 'Meals', I.meals], ['workout', 'Workout', I.workout], ['progress', 'Progress', I.progress]],
+};
+
+let toastTimer;
+function toast(m) { $('#toast').textContent = m; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#toast').textContent = ''; }, 3500); }
+const badge = (b) => (b?.logo ? `<img src="${esc(b.logo)}" alt="">` : `<b aria-hidden="true">${esc((b?.brand ?? 'G')[0].toUpperCase())}</b>`);
+
+function shell(hero, body, active) {
+  $('#app').innerHTML = `<header class="top"><div class="in"><div class="bar">
+    <div class="name">${badge(S.brand)}<span>${esc(S.brand?.brand ?? 'Gym owner')}</span></div>
+    <nav aria-label="Main">${NAV[S.user.role].map(([h, l, i]) => `<a href="#${h}" ${h === active ? 'aria-current="page"' : ''}>${i}${l}</a>`).join('')}</nav>
+    <button class="out" data-do="logout">Log out</button></div>${hero}</div></header><main><div class="in">${body}</div></main>`;
+  drawCharts();
+}
+const title = (h, p = '') => `<div class="hero"><h1>${h}</h1>${p ? `<p>${p}</p>` : ''}</div>`;
+
+/* ---------- login ---------- */
+function loginScreen() {
+  const b = S.brand;
+  $('#app').innerHTML = `<div class="login"><div class="side"><div class="name">${badge(b)}<span>${esc(b?.brand ?? 'Coaching app')}</span></div><h1>${esc(b?.tagline || (b ? `Train with ${b.brand}` : 'Your plan, your progress'))}</h1></div>
+  <div class="form"><form data-form="login"><h2>Log in</h2>
+  <label>Email<input id="email" name="email" type="email" autocomplete="username" required></label>
+  <label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+  <p class="err" role="alert"></p><button class="btn">Log in</button><small>Forgotten your password? Ask your coach for a new one.</small></form></div></div>`;
+}
+function firstPassword() {
+  $('#app').innerHTML = `<div class="login"><div class="side"><div class="name">${badge(S.brand)}<span>${esc(S.brand?.brand ?? 'Coaching app')}</span></div><h1>Welcome, ${esc(S.user.name.split(' ')[0])}</h1></div>
+  <div class="form"><form data-form="password"><h2>Choose your own password</h2>
+  <label>Temporary password<input id="current" name="current" type="password" autocomplete="current-password" required></label>
+  <label>New password <small>at least 8 characters</small><input id="next" name="next" type="password" autocomplete="new-password" minlength="8" required></label>
+  <p class="err" role="alert"></p><button class="btn">Save and continue</button><button type="button" class="link" data-do="logout">Log out</button></form></div></div>`;
+}
+
+/* ---------- charts: one series each, drawn at the real width ---------- */
+const charts = new Map();
+const watcher = new ResizeObserver((es) => es.forEach((e) => drawChart(e.target)));
+const chart = (id, spec) => { charts.set(id, spec); return `<div class="chart" id="${id}" role="img" aria-label="${esc(spec.label)}"></div>`; };
+function drawCharts() { watcher.disconnect(); document.querySelectorAll('.chart').forEach((el) => watcher.observe(el)); }
+function drawChart(el) {
+  const { type, data, goal, unit } = charts.get(el.id), W = el.clientWidth, H = el.clientHeight, L = 46, R = 14, T = 26, B = 26;
+  if (!W) return;
+  const vals = data.map((d) => d.v).concat(goal ?? []);
+  let lo = 0, hi = Math.max(...vals, 1);
+  if (type === 'line') { lo = Math.min(...vals); hi = Math.max(...vals); const p = Math.max((hi - lo) * 0.15, 0.5); lo = Math.floor(lo - p); hi = Math.ceil(hi + p); } else hi *= 1.05;
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo)), slot = (W - L - R) / data.length;
+  const x = (i) => (type === 'line' ? (data.length === 1 ? (L + W - R) / 2 : L + ((W - L - R) * i) / (data.length - 1)) : L + slot * (i + 0.5));
+  const short = (v) => (v >= 1000 ? n(v / 1000) + 'k' : n(v));
+  const grid = [lo, (lo + hi) / 2, hi].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${short(type === 'line' ? v : Math.round(v))}</text>`).join('');
+  const every = Math.ceil(data.length / Math.max(2, Math.floor((W - L) / 68)));
+  const labels = data.map((d, i) => ((data.length - 1 - i) % every ? '' : `<text x="${x(i)}" y="${H - 4}" text-anchor="${type === 'line' && i === data.length - 1 && i ? 'end' : 'middle'}">${esc(d.l)}</text>`)).join('');
+  const bw = Math.min(26, slot - 2);
+  const marks = type === 'line'
+    ? `<polyline fill="none" stroke="var(--mark)" stroke-width="2" stroke-linejoin="round" points="${data.map((d, i) => `${x(i)},${y(d.v)}`).join(' ')}"/>${data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d.v)}" r="4.5" fill="var(--mark)" stroke="var(--bg)" stroke-width="2"/>`).join('')}`
+    : data.map((d, i) => { const h = y(0) - y(d.v), r = Math.min(4, h, bw / 2); return h > 0 ? `<path fill="var(--mark)" d="M${x(i) - bw / 2} ${y(0)}v${-(h - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${h - r}z"/>` : ''; }).join('');
+  const aim = goal ? `<line x1="${L}" x2="${W - R}" y1="${y(goal)}" y2="${y(goal)}" stroke="var(--ink)" stroke-dasharray="5 4"/><text x="${W - R}" y="${y(goal) - 7}" text-anchor="end" style="fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px">Goal ${n(goal)}</text>` : '';
+  el.innerHTML = `<svg aria-hidden="true">${grid}${marks}${aim}${labels}</svg><div class="tip" hidden></div>`;
+  const tip = $('.tip', el);
+  el.onpointermove = el.onpointerdown = (e) => {
+    const px = e.clientX - el.getBoundingClientRect().left;
+    let i = 0; data.forEach((_, k) => { if (Math.abs(x(k) - px) < Math.abs(x(i) - px)) i = k; });
+    tip.hidden = false; tip.textContent = `${data[i].full ?? data[i].l}: ${n(data[i].v)} ${unit}`;
+    tip.style.left = Math.min(W - tip.offsetWidth / 2, Math.max(tip.offsetWidth / 2, x(i))) + 'px';
+  };
+  el.onpointerleave = () => { tip.hidden = true; };
+}
+const days = (k) => Array.from({ length: k }, (_, i) => plus(today(), i - k + 1));
+function progressCharts(r) {
+  const byDay = Object.fromEntries(r.steps.map((s) => [s.date, s.steps]));
+  const weeks = Array.from({ length: 8 }, (_, i) => plus(monday(today()), (i - 7) * 7));
+  const none = (t) => `<p class="empty dim">${t}</p>`;
+  return {
+    weight: r.weights.length ? chart('c-weight', { type: 'line', unit: 'kg', goal: r.goals.kg, label: `Weekly weight, latest ${r.weights.at(-1).kg} kg`, data: r.weights.slice(-16).map((w) => ({ l: fmt(w.date), v: w.kg })) }) : none('No weigh-ins yet.'),
+    steps: r.steps.length ? chart('c-steps', { type: 'bar', unit: 'steps', goal: r.goals.steps, label: 'Steps per day, last 14 days', data: days(14).map((d) => ({ l: fmt(d), v: byDay[d] ?? 0 })) }) : none('No steps logged yet.'),
+    cardio: r.cardio.length ? chart('c-cardio', { type: 'bar', unit: 'minutes', goal: r.goals.cardio, label: 'Cardio minutes per week, last 8 weeks', data: weeks.map((w) => ({ l: fmt(w), full: 'Week of ' + fmt(w), v: total(r.cardio.filter((c) => c.date >= w && c.date <= plus(w, 6)), 'minutes') })) }) : none('No cardio logged yet.'),
+  };
+}
+const setText = (s) => (s.kg != null ? `${n(s.kg)} kg` + (s.reps != null ? ` × ${s.reps}` : '') : s.reps != null ? `${s.reps} reps` : 'done');
+const workoutLog = (w, del) => `<li><div class="between"><h3>${esc(w.day_name)}</h3><span class="row"><small>${nice(w.date)}</small>${del ? delBtn('workouts', w.id, `${w.day_name}, ${nice(w.date)}`) : ''}</span></div>${w.entries.map((e) => `<div class="dim">${esc(e.name)}: ${e.sets.map(setText).join(', ')}</div>`).join('')}${w.notes ? `<p class="notes">${esc(w.notes)}</p>` : ''}</li>`;
+const delBtn = (kind, id, label) => `<button class="x" data-do="delLog" data-kind="${kind}" data-id="${id}" aria-label="Delete ${esc(label)}">×</button>`;
+
+/* ---------- client ---------- */
+const mealKcal = (m) => total(m.items, 'kcal');
+const macros = (items) => `${n(total(items, 'kcal'))} kcal, ${n(total(items, 'protein'))} g protein, ${n(total(items, 'carbs'))} g carbs, ${n(total(items, 'fat'))} g fat`;
+const ate = (r, m) => r.meals.some((l) => l.date === today() && l.meal_id === m.id && l.plan_id === r.mealPlan.id);
+const mealTick = (r, m) => `<button class="tick" data-do="meal" data-id="${esc(m.id)}" aria-pressed="${ate(r, m)}"><span class="box">${TICK}</span><span><h3>${esc(m.name)}</h3><span class="dim">${esc(m.time)}</span></span><span class="num">${n(mealKcal(m))} kcal</span></button>`;
+function nextDay(r) {
+  const p = r.workoutPlan; if (!p) return null;
+  const last = r.workouts.filter((w) => w.plan_id === p.id).at(-1);
+  return p.days[(p.days.findIndex((d) => d.id === last?.day_id) + 1) % p.days.length];
+}
+const CARDIO = ['Walk', 'Run', 'Cycle', 'Row', 'Swim', 'Cross trainer', 'Stairs', 'Class', 'Other'];
+
+const screens = {
+  async today() {
+    const { record: r } = await api('client.home');
+    const t = today(), byDay = Object.fromEntries(r.steps.map((s) => [s.date, s.steps])), week = days(7), top = Math.max(r.goals.steps ?? 0, ...week.map((d) => byDay[d] ?? 0), 1);
+    const mins = total(r.cardio.filter((c) => c.date >= monday(t)), 'minutes'), w = r.weights.at(-1), weighed = w?.week === monday(t), next = nextDay(r), goal = r.goals.steps, now = byDay[t] ?? 0;
+    const doneToday = r.workouts.filter((x) => x.date === t);
+    return ['today', `<div class="steps"><div><h1 class="big" aria-label="${now} steps today">${n(now)}</h1><p>steps today${goal ? (now >= goal ? `, goal of ${n(goal)} reached` : `, ${n(goal - now)} to go`) : ''}</p>
+      <form data-form="steps"><label>Today's total<input id="steps" name="steps" type="number" inputmode="numeric" min="0" max="150000" required value="${byDay[t] ?? ''}"></label><button class="btn">Save</button></form></div>
+      <ol class="week" aria-label="Steps in the last 7 days">${week.map((d) => { const v = byDay[d] ?? 0; return `<li class="${d === t ? 'now' : ''}"><span>${v ? n(Math.round(v / 100) / 10) + 'k' : '–'}</span><i style="height:${(v / top) * 100}%"></i><span>${fmt(d, { weekday: 'short' })}</span></li>`; }).join('')}</ol></div>`,
+    `<div class="cols"><div class="stackd">
+      <section><h2>Workout</h2>${doneToday.length ? `<ul class="lines">${doneToday.map((x) => workoutLog(x)).join('')}</ul>` : next ? `<div class="panel"><h3>Next up: ${esc(next.name)}</h3><p class="dim">${next.exercises.map((e) => esc(e.name)).join(', ')}</p><p style="margin-top:14px"><a class="btn" href="#workout">Start workout</a></p></div>` : '<p class="empty dim">Your coach has not added a workout plan yet.</p>'}</section>
+      <section><h2>Meals</h2>${r.mealPlan ? `<ul class="lines">${r.mealPlan.meals.map((m) => `<li>${mealTick(r, m)}</li>`).join('')}</ul>` : '<p class="empty dim">Your coach has not added a meal plan yet.</p>'}</section>
+    </div><div class="stackd">
+      <section><h2>Weekly weigh-in</h2><form class="panel" data-form="weight"><p>${weighed ? `Logged this week: <strong>${n(w.kg)} kg</strong>. Saving again replaces it.` : w ? `Last time you were ${n(w.kg)} kg, on ${fmt(w.date)}.` : 'Your first weigh-in sets your starting point.'}</p>
+        <div class="two"><label>Weight (kg)<input id="kg" name="kg" type="number" inputmode="decimal" step="0.1" min="25" max="400" required></label><button class="btn">Save weight</button></div></form></section>
+      <section><div class="between"><h2>Cardio this week</h2><span class="num">${n(mins)}${r.goals.cardio ? ` of ${n(r.goals.cardio)}` : ''} min</span></div>${r.goals.cardio ? `<div class="meter"><i style="width:${Math.min(100, (mins / r.goals.cardio) * 100)}%"></i></div>` : ''}
+        <form class="panel" data-form="cardio" style="margin-top:14px"><div class="two"><label>Activity<select id="type" name="type">${CARDIO.map((c) => `<option>${c}</option>`).join('')}</select></label><label>Minutes<input id="minutes" name="minutes" type="number" inputmode="numeric" min="1" max="1440" required></label><label>Distance (km) <small>optional</small><input id="km" name="km" type="number" inputmode="decimal" step="0.01" min="0" max="1000"></label></div><button class="btn">Add cardio</button></form></section>
+    </div></div>`];
+  },
+  async meals() {
+    const { record: r } = await api('client.home'), p = r.mealPlan;
+    if (!p) return ['meals', title('Meal plan'), '<p class="empty">Your coach has not added a meal plan yet.</p>'];
+    return ['meals', title(esc(p.name), macros(p.meals.flatMap((m) => m.items)) + ' a day'), `<div class="stackd">${p.notes ? `<p class="notes">${esc(p.notes)}</p>` : ''}<div class="cols">${p.meals.map((m) => `<section>${mealTick(r, m)}<ul class="lines" style="margin-top:8px">${m.items.map((i) => `<li class="between"><span>${esc(i.food)}<br><span class="dim">${esc(i.amount)}</span></span><span class="num dim">${n(i.kcal)} kcal</span></li>`).join('')}</ul><p class="dim" style="margin-top:8px">${macros(m.items)}</p></section>`).join('')}</div></div>`];
+  },
+  async workout(id) {
+    const { record: r } = await api('client.home'), p = r.workoutPlan;
+    if (!p) return ['workout', title('Workout plan'), '<p class="empty">Your coach has not added a workout plan yet.</p>'];
+    const day = p.days.find((d) => d.id === id) ?? nextDay(r), saved = loadSets(day.id);
+    const last = (x) => r.workouts.flatMap((w) => w.entries.filter((e) => e.id === x.id).map((e) => ({ ...e, date: w.date }))).at(-1);
+    return ['workout', title(esc(day.name), esc(p.name)), `<div class="stackd">${p.days.length > 1 ? `<div class="row" role="group" aria-label="Choose a workout">${p.days.map((d) => `<a class="btn small ${d.id === day.id ? '' : 'plain'}" href="#workout-${esc(d.id)}" ${d.id === day.id ? 'aria-current="true"' : ''}>${esc(d.name)}</a>`).join('')}</div>` : ''}
+      ${p.notes ? `<p class="notes">${esc(p.notes)}</p>` : ''}
+      <form data-form="workout" data-day="${esc(day.id)}"><div class="cols">${day.exercises.map((x) => { const l = last(x); return `<section data-ex="${esc(x.id)}"><h2 style="margin:0">${esc(x.name)}</h2><p>${plural(x.sets, 'set')} of ${esc(x.reps)}${x.rest ? `, rest ${esc(x.rest)}` : ''}</p>${x.note ? `<p class="dim">${esc(x.note)}</p>` : ''}${x.video ? `<p><a href="${esc(x.video)}" target="_blank" rel="noopener noreferrer">Watch how</a></p>` : ''}${l ? `<p class="dim">Last time: ${l.sets.map(setText).join(', ')}</p>` : ''}
+        <div class="sets"><div class="set dim"><span>Set</span><span>kg</span><span>Reps</span><span>Done</span></div>${Array.from({ length: x.sets }, (_, i) => { const s = saved?.[x.id]?.[i] ?? {}, was = l?.sets[i] ?? l?.sets.at(-1), nm = `set ${i + 1} of ${esc(x.name)}`; return `<div class="set"><span>${i + 1}</span><input data-k="kg" type="number" inputmode="decimal" step="0.25" min="0" max="1000" aria-label="Weight in kg, ${nm}" value="${esc(s.kg ?? was?.kg ?? '')}"><input data-k="reps" type="number" inputmode="numeric" min="0" max="1000" aria-label="Reps, ${nm}" value="${esc(s.reps ?? (parseInt(x.reps) || ''))}"><button type="button" class="box" data-do="set" aria-pressed="${!!s.done}" aria-label="Done, ${nm}">${TICK}</button></div>`; }).join('')}</div></section>`; }).join('')}</div>
+      <label>How did it feel? <small>optional, your coach sees this</small><textarea id="notes" name="notes" maxlength="1000"></textarea></label><p class="err" role="alert"></p><div class="row"><button class="btn">Finish workout</button></div></form></div>`];
+  },
+  async progress() {
+    const { record: r } = await api('client.home'), c = progressCharts(r), w = r.weights, diff = w.length > 1 ? w.at(-1).kg - w[0].kg : 0;
+    const hist = (kind, rows, line, val) => `<ul class="lines">${rows.slice(-6).reverse().map((x) => `<li class="between"><span>${line(x)}</span><span class="row"><strong class="num">${val(x)}</strong>${delBtn(kind, x.id, val(x) + ', ' + nice(x.date))}</span></li>`).join('')}</ul>`;
+    return ['progress', title(w.length > 1 ? (Math.abs(diff) < 0.05 ? 'Your weight is steady' : `${n(Math.abs(diff))} kg ${diff < 0 ? 'down' : 'up'} since ${fmt(w[0].date)}`) : 'Your progress'), `<div class="cols">
+      <section><h2>Weight, weekly (kg)</h2>${c.weight}${hist('weights', w, (x) => nice(x.date), (x) => n(x.kg) + ' kg')}</section>
+      <section><h2>Steps, last 14 days</h2>${c.steps}${hist('steps', r.steps, (x) => nice(x.date), (x) => n(x.steps))}</section>
+      <section><h2>Cardio, minutes a week</h2>${c.cardio}${hist('cardio', r.cardio, (x) => `${esc(x.type)}<br><span class="dim">${nice(x.date)}${x.km ? `, ${n(x.km)} km` : ''}</span>`, (x) => x.minutes + ' min')}</section>
+      <section><h2>Workouts</h2>${r.workouts.length ? `<ul class="lines">${r.workouts.slice(-6).reverse().map((x) => workoutLog(x, true)).join('')}</ul>` : '<p class="empty dim">Finished workouts show up here.</p>'}</section></div>`];
+  },
+
+  /* ---------- coach ---------- */
+  async clients() {
+    const { clients } = await api('coach.clients'), on = clients.filter((c) => c.active), off = clients.filter((c) => !c.active), due = on.filter((c) => !c.weighedIn);
+    const row = (c) => `<tr><td><a href="#client-${c.id}">${esc(c.name)}</a><br><span class="dim">${!c.signedIn ? 'Has not logged in yet' : [c.workoutPlan ?? 'No workout plan', c.mealPlan ?? 'No meal plan'].map(esc).join(', ')}</span></td>
+      <td data-l="Steps a day">${c.avgSteps == null ? '–' : n(c.avgSteps)}</td><td data-l="Cardio">${n(c.cardio)} min</td><td data-l="Workouts">${c.workouts}</td><td data-l="Weight">${c.kg == null ? '–' : n(c.kg) + ' kg'}</td><td data-l="Change">${c.change == null ? '–' : signed(c.change) + ' kg'}</td><td data-l="Weigh-in">${c.weighedIn ? 'Done' : '<strong>Due</strong>'}</td></tr>`;
+    return ['clients', title(!on.length ? 'Add your first client' : due.length ? `${plural(due.length, 'client')} still to weigh in this week` : 'Everyone has weighed in this week'), `<div class="stackd"><section><div class="between"><h2>${plural(on.length, 'client')}</h2><button class="btn" data-do="addClient">Add client</button></div>
+      ${on.length ? `<table class="people"><thead><tr><th>Client</th><th>Steps a day</th><th>Cardio</th><th>Workouts</th><th>Weight</th><th>Change</th><th>Weigh-in</th></tr></thead><tbody>${on.map(row).join('')}</tbody></table><p class="dim" style="margin-top:12px">Steps are the average of days logged in the last 7. Cardio and workouts are for this week. Change is since the first weigh-in.</p>` : '<p class="empty">Enter a name and email address, and the app makes a login you can send them.</p>'}</section>
+      ${off.length ? `<section><h2>Paused</h2><ul class="lines">${off.map((c) => `<li><a href="#client-${c.id}">${esc(c.name)}</a></li>`).join('')}</ul></section>` : ''}</div>`];
+  },
+  async client(id) {
+    const { client: c, record: r, plans } = await api('coach.client', { id }), ch = progressCharts(r);
+    const pick = (kind, cur) => `<label>${kind === 'meal' ? 'Meal plan' : 'Workout plan'}<select id="pick-${kind}" data-assign="${kind}" data-id="${c.id}"><option value="">None</option>${plans[kind].map((p) => `<option value="${p.id}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>`;
+    const mealsToday = r.mealPlan ? r.mealPlan.meals.filter((m) => ate(r, m)).length : 0;
+    return ['clients', title(esc(c.name), `${esc(c.email)}${!c.active ? ', paused' : c.signedIn ? '' : ', has not logged in yet'}`), `<div class="stackd"><div class="row"><a class="btn small plain" href="#clients">All clients</a><button class="btn small plain" data-do="editClient" data-id="${c.id}">Edit details and goals</button><button class="btn small plain" data-do="reset" data-op="coach.resetClient" data-id="${c.id}" data-name="${esc(c.name)}">New password</button></div>
+      <div class="cols"><section class="panel"><h2>Assigned plans</h2><div class="stackd" style="gap:14px">${pick('workout', c.workoutPlanId)}${pick('meal', c.mealPlanId)}</div><p class="dim" style="margin-top:10px">Changes show in the client's app straight away.</p></section>
+      <section><h2>This week</h2><div class="facts"><div><strong>${c.avgSteps == null ? '–' : n(c.avgSteps)}</strong><small>steps a day${c.goals.steps ? `, goal ${n(c.goals.steps)}` : ''}</small></div><div><strong>${n(c.cardio)}</strong><small>cardio min${c.goals.cardio ? `, goal ${n(c.goals.cardio)}` : ''}</small></div><div><strong>${c.workouts}</strong><small>workouts</small></div><div><strong>${c.weighedIn ? n(c.kg) + ' kg' : 'Due'}</strong><small>weigh-in</small></div>${r.mealPlan ? `<div><strong>${mealsToday} of ${r.mealPlan.meals.length}</strong><small>meals ticked today</small></div>` : ''}</div>${c.notes ? `<p class="notes" style="margin-top:18px"><strong>Private notes:</strong> ${esc(c.notes)}</p>` : ''}</section>
+      <section><h2>Weight, weekly (kg)</h2>${ch.weight}</section><section><h2>Steps, last 14 days</h2>${ch.steps}</section><section><h2>Cardio, minutes a week</h2>${ch.cardio}</section>
+      <section><h2>Recent workouts</h2>${r.workouts.length ? `<ul class="lines">${r.workouts.slice(-5).reverse().map((w) => workoutLog(w)).join('')}</ul>` : '<p class="empty dim">No workouts logged yet.</p>'}</section></div>
+      <div class="row"><button class="link" data-do="pauseClient" data-id="${c.id}" data-on="${c.active ? '' : 1}">${c.active ? 'Pause this client' : 'Let this client back in'}</button><button class="link bad" data-do="deleteClient" data-id="${c.id}" data-name="${esc(c.name)}">Delete client and their data</button></div></div>`];
+  },
+  'meal-plans': () => planList('meal'),
+  'workout-plans': () => planList('workout'),
+  'edit-meal': (id) => planEditor('meal', id),
+  'edit-workout': (id) => planEditor('workout', id),
+  async branding() {
+    const b = S.brand, link = window.PT_API ? `your-domain/p/${b.slug}` : `${location.origin}/p/${b.slug}`;
+    return ['branding', title('Make it yours', 'Your clients see this name, logo and colour everywhere in the app.'), `<div class="cols"><form data-form="brand"><label>Business name<input id="brand" name="brand" maxlength="60" required value="${esc(b.brand)}"></label><label>Tagline <small>shown on the login screen</small><input id="tagline" name="tagline" maxlength="80" value="${esc(b.tagline)}"></label>
+      <label>Brand colour<input id="color" name="color" type="color" value="${esc(b.color)}"></label><label>Logo <small>a square image works best</small><input id="logo" name="logo" type="file" accept="image/*"></label>${b.logo ? '<label class="row"><input id="nologo" name="nologo" type="checkbox" style="width:22px;min-height:22px;margin:0"> Remove the current logo</label>' : ''}
+      <p class="err" role="alert"></p><div class="row"><button class="btn">Save branding</button></div></form>
+      <section class="panel"><h2>Your clients' login page</h2><p class="cred" style="background:var(--bg)">${esc(link)}</p><p style="margin-top:12px">Clients open this on their phone and choose “Add to Home Screen” to keep it like an app.</p></section></div>`];
+  },
+
+  /* ---------- gym owner ---------- */
+  async coaches() {
+    const { coaches } = await api('owner.coaches');
+    return ['coaches', title('Your coaches', 'Each coach has their own branded app and sees only their own clients.'), `<section><div class="between"><h2>${plural(coaches.length, 'coach').replace('coachs', 'coaches')}</h2><button class="btn" data-do="addCoach">Add coach</button></div>${coaches.length ? `<ul class="lines">${coaches.map((c) => `<li class="between" style="flex-wrap:wrap"><div class="row" style="flex:1 1 260px"><span style="width:44px;height:44px;border-radius:8px;background:${esc(c.color)}"></span><div><h3>${esc(c.brand)}</h3><div class="dim">${esc(c.name)}, ${esc(c.email)}</div><div class="dim">${c.active ? plural(c.clients, 'active client') + (c.signedIn ? '' : ', has not logged in yet') : 'Paused'}</div></div></div><div class="row"><button class="btn small plain" data-do="reset" data-op="owner.resetCoach" data-id="${c.id}" data-name="${esc(c.name)}">New password</button><button class="btn small plain" data-do="pauseCoach" data-id="${c.id}" data-on="${c.active ? '' : 1}" data-name="${esc(c.brand)}">${c.active ? 'Pause' : 'Resume'}</button></div></li>`).join('')}</ul>` : '<p class="empty">Add a coach to give them their own branded app.</p>'}</section>`];
+  },
+};
+
+async function planList(kind) {
+  const list = (await api('coach.plans'))[kind], meal = kind === 'meal';
+  return [`${kind}-plans`, title(meal ? 'Meal plans' : 'Workout plans', 'Write a plan once, then give it to as many clients as you like.'), `<section><div class="between"><h2>${plural(list.length, 'plan')}</h2><a class="btn" href="#edit-${kind}-new">New plan</a></div>${list.length ? `<ul class="lines">${list.map((p) => `<li class="between" style="flex-wrap:wrap"><div style="flex:1 1 260px"><h3><a href="#edit-${kind}-${p.id}">${esc(p.name)}</a></h3><div class="dim">${meal ? `${plural(p.meals.length, 'meal')}, ${n(total(p.meals.flatMap((m) => m.items), 'kcal'))} kcal a day` : p.days.map((d) => esc(d.name)).join(', ')}</div><div class="dim">${p.usedBy.length ? 'Used by ' + p.usedBy.map(esc).join(', ') : 'Not assigned yet'}</div></div><div class="row"><button class="btn small plain" data-do="copyPlan" data-kind="${kind}" data-id="${p.id}">Duplicate</button><button class="btn small plain" data-do="deletePlan" data-kind="${kind}" data-id="${p.id}" data-name="${esc(p.name)}" data-used="${p.usedBy.length}">Delete</button></div></li>`).join('')}</ul>` : `<p class="empty">You have no ${meal ? 'meal' : 'workout'} plans yet.</p>`}</section>`];
+}
+
+const blankItem = { meal: () => ({ food: '', amount: '', kcal: '', protein: '', carbs: '', fat: '' }), workout: () => ({ id: uid(), name: '', sets: 3, reps: '10', rest: '60 sec', note: '', video: '' }) };
+const blankGroup = { meal: () => ({ id: uid(), name: '', time: '', items: [blankItem.meal()] }), workout: () => ({ id: uid(), name: '', exercises: [blankItem.workout()] }) };
+const GROUP = { meal: 'meals', workout: 'days' }, ITEM = { meal: 'items', workout: 'exercises' };
+
+async function planEditor(kind, id) {
+  if (!draft || draft.kind !== kind || String(draft.key) !== String(id)) {
+    const found = id === 'new' ? null : (await api('coach.plans'))[kind].find((p) => String(p.id) === id);
+    if (id !== 'new' && !found) throw new Error('Plan not found.');
+    draft = { kind, key: id, usedBy: found?.usedBy ?? [], plan: found ?? { name: '', notes: '', [GROUP[kind]]: [blankGroup[kind]()] } };
+  }
+  const p = draft.plan, G = GROUP[kind], It = ITEM[kind];
+  const f = (label, path, v, attrs = '') => `<label>${label}<input id="f-${path.replaceAll('.', '-')}" data-path="${path}" value="${esc(v)}" ${attrs}></label>`;
+  const num = 'type="number" inputmode="decimal" min="0" step="0.1"';
+  const rm = (g, i, what) => `<button type="button" class="x" data-do="rm" data-g="${g}" ${i == null ? '' : `data-i="${i}"`} aria-label="Remove ${what}">×</button>`;
+  const body = p[G].map((g, gi) => `<div class="block"><div class="between" style="align-items:end"><div class="two" style="flex:1">${f(kind === 'meal' ? 'Meal' : 'Workout day', `${G}.${gi}.name`, g.name, `required maxlength="60" placeholder="${kind === 'meal' ? 'Breakfast' : 'Upper body'}"`)}${kind === 'meal' ? f('Time', `${G}.${gi}.time`, g.time, 'maxlength="20" placeholder="8:00"') : ''}</div>${rm(gi, null, kind === 'meal' ? 'meal' : 'day')}</div>
+    ${g[It].map((x, i) => { const at = `${G}.${gi}.${It}.${i}`; return kind === 'meal'
+      ? `<div class="item food">${f('Food', at + '.food', x.food, 'required maxlength="120"')}${f('Amount', at + '.amount', x.amount, 'maxlength="40"')}${f('kcal', at + '.kcal', x.kcal, num)}${f('Protein', at + '.protein', x.protein, num)}${f('Carbs', at + '.carbs', x.carbs, num)}${f('Fat', at + '.fat', x.fat, num)}${rm(gi, i, 'food')}</div>`
+      : `<div class="item exer">${f('Exercise', at + '.name', x.name, 'required maxlength="80"')}${f('Sets', at + '.sets', x.sets, 'type="number" inputmode="numeric" min="1" max="20" required')}${f('Reps', at + '.reps', x.reps, 'required maxlength="20"')}${f('Rest', at + '.rest', x.rest, 'maxlength="20"')}${rm(gi, i, 'exercise')}<div class="wide">${f('Coaching note', at + '.note', x.note, 'maxlength="300"')}${f('Video link', at + '.video', x.video, 'type="url" placeholder="https://"')}</div></div>`; }).join('')}
+    <div class="between" style="flex-wrap:wrap"><button type="button" class="btn small plain" data-do="add" data-g="${gi}">${kind === 'meal' ? 'Add food' : 'Add exercise'}</button>${kind === 'meal' ? `<span class="dim" data-sum="${gi}">${macros(g.items)}</span>` : ''}</div></div>`).join('');
+  return [`${kind}-plans`, title(id === 'new' ? `New ${kind} plan` : `Edit ${kind} plan`, draft.usedBy.length ? `Saving updates it for ${draft.usedBy.map(esc).join(', ')}.` : ''), `<form data-form="plan"><div class="cols" style="gap:16px">${f('Plan name', 'name', p.name, 'required maxlength="80"')}<label>Notes for the client<textarea id="f-notes" data-path="notes" maxlength="2000">${esc(p.notes)}</textarea></label></div>${body}<div><button type="button" class="btn plain" data-do="add">${kind === 'meal' ? 'Add meal' : 'Add workout day'}</button></div>
+    <div class="save"><p class="err" role="alert"></p><div class="row"><button class="btn">Save plan</button><a class="btn plain" href="#${kind}-plans" data-do="dropDraft">Cancel</a>${kind === 'meal' ? `<strong data-sum="all">${macros(p.meals.flatMap((m) => m.items))}</strong>` : ''}</div></div></form>`];
+}
+
+/* ---------- workout in progress survives a locked phone ---------- */
+const setKey = (day) => `pt-sets-${S.user.id}-${day}`;
+function loadSets(day) { try { const v = JSON.parse(localStorage.getItem(setKey(day))); return v?.date === today() ? v.sets : null; } catch { return null; } }
+const readSets = (form) => Object.fromEntries([...form.querySelectorAll('[data-ex]')].map((s) => [s.dataset.ex, [...s.querySelectorAll('.sets .set:not(.dim)')].map((r) => ({ kg: $('[data-k=kg]', r).value, reps: $('[data-k=reps]', r).value, done: $('.box', r).getAttribute('aria-pressed') === 'true' }))]));
+function keepSets(form) { try { localStorage.setItem(setKey(form.dataset.day), JSON.stringify({ date: today(), sets: readSets(form) })); } catch { /* storage is a convenience only */ } }
+
+/* ---------- routing ---------- */
+async function render({ keep = false } = {}) {
+  const mine = ++view;
+  paint(S.brand);
+  if (!S.user) return loginScreen();
+  if (S.user.mustChange) return firstPassword();
+  const home = NAV[S.user.role][0][0], hash = location.hash.slice(1) || home;
+  const m = /^(edit-meal|edit-workout|client|workout)-(.+)$/.exec(hash), name = NAV[S.user.role].some(([h]) => h === hash) ? hash : m?.[1];
+  const ok = NAV[S.user.role].some(([h]) => h === name) || (S.user.role === 'coach' && m && m[1] !== 'workout');
+  if (!ok) { if (location.hash.slice(1) === home) return; setHash('#' + home); return render(); }
+  if (!name.startsWith('edit-')) draft = null;
+  try {
+    const [active, hero, body] = await screens[name](m && name === m[1] ? m[2] : undefined);
+    if (mine !== view) return;
+    shell(hero, body, active);
+    if (!keep) scrollTo(0, 0);
+  } catch (e) {
+    if (mine !== view) return;
+    if (e.status === 401) { S.user = null; return render(); }
+    shell(title('That did not load'), `<p class="empty">${esc(e.message)} <button class="btn" data-do="retry">Try again</button></p>`, name);
+  }
+}
+// Some embedded frames refuse history changes; a plain hash change does the same job there.
+const setHash = (h) => { try { history.replaceState(null, '', location.pathname + h); } catch { location.hash = h; } };
+const go = (h) => { if (location.hash === '#' + h) render(); else location.hash = h; };
+
+/* ---------- dialogs ---------- */
+const dlg = $('#dlg');
+const open = (html) => { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); };
+let onYes = null;
+function ask(q, detail, yes, fn) {
+  onYes = fn;
+  open(`<h2 id="dlg-title">${esc(q)}</h2><p>${esc(detail)}</p><p class="err" role="alert"></p><div class="row" style="margin-top:20px"><button class="btn" data-do="yes">${esc(yes)}</button><button class="btn plain" data-do="close">Cancel</button></div>`);
+}
+function showLogin(c, isCoach) {
+  const link = window.PT_API ? `your-domain/p/${c.slug}` : `${location.origin}/p/${c.slug}`;
+  const msg = `Hi ${c.name.split(' ')[0]}, your ${isCoach ? 'coach account' : 'training app'} is ready.\n\nLog in: ${link}\nEmail: ${c.email}\nTemporary password: ${c.password}\n\nYou will choose your own password the first time you log in.`;
+  open(`<h2 id="dlg-title">Send ${esc(c.name)} their login</h2><p>This password is shown only once. The app does not send emails yet, so copy this and send it yourself.</p><p class="cred" id="msg" style="margin-block:16px">${esc(msg)}</p><div class="row"><button class="btn" data-do="copy">Copy message</button><button class="btn plain" data-do="close">Done</button></div>`);
+}
+const goalFields = (g = {}, notes = '') => `<div class="two"><label>Daily steps goal<input id="stepGoal" name="stepGoal" type="number" min="0" max="100000" value="${esc(g.steps ?? '')}"></label><label>Weekly cardio (min)<input id="cardioGoal" name="cardioGoal" type="number" min="0" max="3000" value="${esc(g.cardio ?? '')}"></label><label>Target weight (kg)<input id="targetKg" name="targetKg" type="number" step="0.1" min="25" max="400" value="${esc(g.kg ?? '')}"></label></div><label>Private notes <small>only you see these</small><textarea id="cnotes" name="notes" maxlength="2000">${esc(notes)}</textarea></label>`;
+const formEnd = (l) => `<p class="err" role="alert"></p><div class="row"><button class="btn">${l}</button><button type="button" class="btn plain" data-do="close">Cancel</button></div></form>`;
+
+/* ---------- actions ---------- */
+const act = {
+  async logout() { await api('logout'); S.user = null; if (!slug && !window.PT_API) S.brand = null; setHash(''); render(); },
+  retry: () => render(),
+  close: () => dlg.close(),
+  async yes() { await onYes(); dlg.close(); },
+  async copy() { try { await navigator.clipboard.writeText($('#msg').textContent); toast('Copied'); } catch { getSelection().selectAllChildren($('#msg')); toast('Press copy on your keyboard'); } },
+  async meal(b) { const done = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', done); try { await api('client.toggleMeal', { mealId: b.dataset.id, done }); } catch (e) { b.setAttribute('aria-pressed', !done); throw e; } },
+  set(b) { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); keepSets(b.closest('form')); },
+  delLog(b) { ask('Delete this entry?', b.getAttribute('aria-label').replace('Delete ', ''), 'Delete', async () => { await api('client.deleteLog', { kind: b.dataset.kind, id: b.dataset.id }); render({ keep: true }); }); },
+  async addClient() {
+    const p = await api('coach.plans'), sel = (k, l) => `<label>${l}<select id="${k}PlanId" name="${k}PlanId"><option value="">None yet</option>${p[k].map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>`;
+    open(`<h2 id="dlg-title">Add client</h2><form data-form="addClient"><label>Name<input id="cname" name="name" maxlength="80" required></label><label>Email address<input id="cemail" name="email" type="email" required></label><div class="two">${sel('workout', 'Workout plan')}${sel('meal', 'Meal plan')}</div>${goalFields({ steps: 10000, cardio: 90 })}${formEnd('Create login')}`);
+  },
+  async editClient(b) {
+    const { client: c } = await api('coach.client', { id: b.dataset.id });
+    open(`<h2 id="dlg-title">Edit ${esc(c.name)}</h2><form data-form="saveClient" data-id="${c.id}"><label>Name<input id="cname" name="name" maxlength="80" required value="${esc(c.name)}"></label><label>Email address <small>used to log in</small><input id="cemail" name="email" type="email" required value="${esc(c.email)}"></label>${goalFields(c.goals, c.notes)}${formEnd('Save')}`);
+  },
+  addCoach() { open(`<h2 id="dlg-title">Add coach</h2><form data-form="addCoach"><label>Business name <small>what clients see</small><input id="bname" name="brand" maxlength="60" required></label><label>Coach's name<input id="cname" name="name" maxlength="80" required></label><label>Email address<input id="cemail" name="email" type="email" required></label><label>Brand colour<input id="ccolor" name="color" type="color" value="#1f4fd8"></label>${formEnd('Create login')}`); },
+  reset(b) { ask(`Make a new password for ${b.dataset.name}?`, 'Their current password stops working and they are logged out everywhere.', 'Make new password', async () => { const c = await api(b.dataset.op, { id: b.dataset.id }); setTimeout(() => { showLogin(c, b.dataset.op.startsWith('owner')); render({ keep: true }); }); }); },
+  async pauseClient(b) { await api('coach.setClientActive', { id: b.dataset.id, active: !!b.dataset.on }); toast(b.dataset.on ? 'They can log in again' : 'Paused. They can no longer log in.'); render({ keep: true }); },
+  deleteClient(b) { ask(`Delete ${b.dataset.name}?`, 'This removes their login and everything they have logged. It cannot be undone.', 'Delete for good', async () => { await api('coach.deleteClient', { id: b.dataset.id }); go('clients'); }); },
+  pauseCoach(b) { const run = async () => { await api('owner.setCoachActive', { id: b.dataset.id, active: !!b.dataset.on }); render({ keep: true }); }; if (b.dataset.on) return run(); ask(`Pause ${b.dataset.name}?`, 'The coach and all their clients are logged out until you resume it. Nothing is deleted.', 'Pause', run); },
+  async copyPlan(b) { const p = (await api('coach.plans'))[b.dataset.kind].find((x) => x.id === Number(b.dataset.id)); const { id } = await api('coach.savePlan', { kind: b.dataset.kind, plan: { ...p, id: null, name: `${p.name.slice(0, 70)} (copy)` } }); go(`edit-${b.dataset.kind}-${id}`); },
+  deletePlan(b) { const u = Number(b.dataset.used); ask(`Delete ${b.dataset.name}?`, u ? `${plural(u, 'client')} will have no ${b.dataset.kind} plan until you assign another.` : 'It is not assigned to anyone.', 'Delete plan', async () => { await api('coach.deletePlan', { kind: b.dataset.kind, id: b.dataset.id }); render({ keep: true }); }); },
+  add(b) { const { kind, plan } = draft, g = plan[GROUP[kind]]; if (b.dataset.g == null) g.push(blankGroup[kind]()); else g[b.dataset.g][ITEM[kind]].push(blankItem[kind]()); render({ keep: true }); },
+  rm(b) { const { kind, plan } = draft, g = plan[GROUP[kind]]; if (b.dataset.i == null) g.splice(b.dataset.g, 1); else g[b.dataset.g][ITEM[kind]].splice(b.dataset.i, 1); render({ keep: true }); },
+  dropDraft() { draft = null; },
+};
+
+async function squareLogo(file) {
+  const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file); });
+  const img = new Image(); img.src = url;
+  try { await img.decode(); } catch { throw new Error('That file could not be read as an image.'); }
+  const c = document.createElement('canvas'), k = 256 / Math.max(img.width, img.height); c.width = c.height = 256;
+  c.getContext('2d').drawImage(img, (256 - img.width * k) / 2, (256 - img.height * k) / 2, img.width * k, img.height * k);
+  return c.toDataURL('image/png');
+}
+
+const submit = {
+  async login(d) { Object.assign(S, await api('login', d)); setHash(''); render(); },
+  async password(d) { Object.assign(S, await api('changePassword', d)); render(); },
+  async steps(d) { await api('client.logSteps', d); toast('Steps saved'); render({ keep: true }); },
+  async weight(d) { await api('client.logWeight', d); toast('Weight saved'); render({ keep: true }); },
+  async cardio(d) { await api('client.logCardio', d); toast('Cardio added'); render({ keep: true }); },
+  async workout(d, f) { await api('client.logWorkout', { dayId: f.dataset.day, sets: readSets(f), notes: d.notes }); try { localStorage.removeItem(setKey(f.dataset.day)); } catch { /* fine */ } toast('Workout saved. Nice work.'); go('today'); },
+  async plan() { await api('coach.savePlan', { kind: draft.kind, plan: draft.plan }); toast('Plan saved'); const k = draft.kind; draft = null; go(`${k}-plans`); },
+  async addClient(d) { const c = await api('coach.addClient', d); showLogin(c); render({ keep: true }); },
+  async saveClient(d, f) { await api('coach.saveClient', { ...d, id: f.dataset.id }); dlg.close(); toast('Saved'); render({ keep: true }); },
+  async addCoach(d) { const c = await api('owner.addCoach', d); showLogin(c, true); render({ keep: true }); },
+  async brand(d, f) { const file = f.logo.files[0]; Object.assign(S, await api('coach.saveBrand', { ...d, logo: file ? await squareLogo(file) : d.nologo ? '' : S.brand.logo })); toast('Branding saved'); render({ keep: true }); },
+};
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-do]'); if (!b) return;
+  try { await act[b.dataset.do](b); } catch (x) { const p = dlg.open && $('.err', dlg); if (p) p.textContent = x.message; else toast(x.message); }
+});
+document.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, btn = $('button:not([type=button])', f), err = $('.err', f);
+  btn.disabled = true; if (err) err.textContent = '';
+  try { await submit[f.dataset.form](Object.fromEntries(new FormData(f)), f); } catch (x) { if (err) err.textContent = x.message; else toast(x.message); } finally { btn.disabled = false; }
+});
+document.addEventListener('input', (e) => {
+  const t = e.target, path = t.dataset.path;
+  if (path && draft) {
+    const keys = path.split('.'), last = keys.pop(); keys.reduce((o, k) => o[k], draft.plan)[last] = t.value;
+    if (draft.kind === 'meal') document.querySelectorAll('[data-sum]').forEach((el) => { const m = draft.plan.meals; el.textContent = macros(el.dataset.sum === 'all' ? m.flatMap((x) => x.items) : m[el.dataset.sum].items); });
+  }
+  if (t.dataset.k) keepSets(t.closest('form'));
+});
+document.addEventListener('change', async (e) => {
+  const t = e.target; if (!t.dataset.assign) return;
+  try { await api('coach.assign', { kind: t.dataset.assign, id: t.dataset.id, planId: t.value }); toast('Plan assigned'); } catch (x) { toast(x.message); }
+  render({ keep: true });
+});
+addEventListener('hashchange', () => render());
+
+async function boot() {
+  if (slug) {
+    const link = Object.assign(document.createElement('link'), { rel: 'manifest', href: `/p/${slug}/manifest.webmanifest` }); document.head.append(link);
+    document.head.append(Object.assign(document.createElement('link'), { rel: 'apple-touch-icon', href: `/p/${slug}/icon` }));
+    try { S.brand = (await api('brand', { slug })).brand; } catch { /* the plain login still works */ }
+  }
+  try { Object.assign(S, await api('me')); } catch { /* not logged in */ }
+  await render();
+}
+window.PT = { boot, setSession: async (s) => { S = s; setHash(''); if (dlg.open) dlg.close(); await render(); } };
+if (!window.PT_API) boot();
