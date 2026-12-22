@@ -37,15 +37,43 @@ const passwordOf = (v) => {
 
 const iso = (d) => d.toISOString().slice(0, 10);
 export const addDays = (date, n) => { const d = new Date(date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
-export const mondayOf = (date) => addDays(date, -((new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7));
+export const weekdayOf = (date) => (new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7; // 0 is Monday
+export const mondayOf = (date) => addDays(date, -weekdayOf(date));
 
 const SESSION_DAYS = 60;
+
+/**
+ * Brings plans saved by earlier versions up to date: one workout and one list of meals per weekday, and a plan of its own
+ * for every client. Safe to run on every start. The old shared plans stay, so nothing a coach wrote is lost.
+ */
+export function upgrade(store, newId) {
+  const shared = store.find('users', { role: 'client' }).flatMap((c) => [['workout_plans', 'workout_plan_id', 'workout_logs'], ['meal_plans', 'meal_plan_id', 'meal_logs']].map((k) => [c, ...k]))
+    .map(([c, table, ref, logs]) => ({ c, table, ref, logs, plan: c[ref] && store.get(table, { id: c[ref] }) })).filter((x) => x.plan && x.plan.client_id == null);
+  const freeIn = (p) => { const used = new Set(p.days.flatMap((d) => d.weekdays ?? [])); return [0, 1, 2, 3, 4, 5, 6].filter((w) => !used.has(w)); };
+  const workouts = store.find('workout_plans').filter((p) => p.days.some((d) => !d.weekdays || d.weekdays.length > 1 || (!d.weekdays.length && freeIn(p).length))), meals = store.find('meal_plans').filter((p) => p.meals.some((m) => m.day == null));
+  if (!shared.length && !workouts.length && !meals.length) return;
+  store.transaction(() => {
+    for (const p of workouts) {
+      const free = freeIn(p); // a workout with no weekday takes the next free one, and is kept as an extra if the week is full
+      const days = p.days.flatMap((d) => (d.weekdays?.length ? d.weekdays : [free.shift()]).map((w, i) => ({ ...d, id: i ? newId() : d.id, weekdays: w == null ? [] : [w] })));
+      store.update('workout_plans', p.id, { days: days.sort((a, b) => (a.weekdays[0] ?? 7) - (b.weekdays[0] ?? 7)) });
+    }
+    for (const p of meals) store.update('meal_plans', p.id, { meals: [0, 1, 2, 3, 4, 5, 6].flatMap((day) => p.meals.filter((m) => m.day == null || m.day === day).map((m) => ({ ...m, day }))) });
+    for (const { c, table, ref, logs, plan } of shared) {
+      const { id: _, ...row } = store.get(table, { id: plan.id });
+      const id = store.insert(table, { ...row, client_id: c.id });
+      store.update('users', c.id, { [ref]: id });
+      for (const l of store.find(logs, { client_id: c.id, plan_id: plan.id })) store.update(logs, l.id, { plan_id: id });
+    }
+  });
+}
 
 /**
  * @param store   data store (see store-sqlite.js)
  * @param crypto  { hash(pw), verify(pw, stored), token(), digest(token), password(), id() }
  */
 export function createCore({ store, crypto, now = () => new Date() }) {
+  upgrade(store, crypto.id);
   const validDate = (v) => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) && !Number.isNaN(Date.parse(v)) && iso(new Date(v)) === v;
   // The phone knows its own local date; accept it when it is within a day of the server's.
   const todayOf = (b) => {
@@ -102,20 +130,25 @@ export function createCore({ store, crypto, now = () => new Date() }) {
   const ownClient = (u, id) => store.get('users', { id: Number(id), role: 'client', coach_id: u.coach_id }) ?? fail('Client not found.', 404);
   const PLAN = { meal: ['meal_plans', 'meal_plan_id', 'meals'], workout: ['workout_plans', 'workout_plan_id', 'days'] };
   const kindOf = (k) => (Object.hasOwn(PLAN, k) ? PLAN[k] : fail('Unknown plan type.'));
-  const ownPlan = (u, kind, id) => store.get(kindOf(kind)[0], { id: Number(id), coach_id: u.coach_id }) ?? fail('Plan not found.', 404);
+  const planOf = (c, kind) => { const [table, ref] = kindOf(kind); return c[ref] ? store.get(table, { id: c[ref] }) : null; };
+  function savePlan(u, c, kind, patch) {
+    const [table, ref, field] = kindOf(kind), old = planOf(c, kind);
+    if (old) return store.update(table, old.id, patch);
+    const id = store.insert(table, { client_id: c.id, coach_id: u.coach_id, name: '', notes: '', [field]: [], ...patch });
+    store.update('users', c.id, { [ref]: id });
+  }
 
   const cleanId = (v) => (/^[\w-]{1,40}$/.test(v ?? '') ? v : crypto.id());
-  const cleanMeals = (v) => list(v, 'Meals', 12).map((m) => ({
-    id: cleanId(m.id), name: text(m.name, 'Meal name', 60), time: text(m.time, 'Time', 20, false),
+  const cleanMeals = (v, day) => list(v, 'Meals in a day', 12).map((m) => ({
+    id: cleanId(m.id), day, name: text(m.name, 'Meal name', 60), time: text(m.time, 'Time', 20, false),
     items: list(m.items, 'Foods in a meal', 30).map((i) => ({
       food: text(i.food, 'Food', 120), amount: text(i.amount, 'Amount', 40, false),
       ...Object.fromEntries([['kcal', 'Calories', 5000], ['protein', 'Protein', 500], ['carbs', 'Carbs', 800], ['fat', 'Fat', 500]]
         .map(([k, l, max]) => [k, number(i[k], l, 0, max, { required: false }) ?? 0])),
     })),
   }));
-  const cleanDays = (v) => list(v, 'Workouts', 14).map((d) => ({
-    id: cleanId(d.id), name: text(d.name, 'Workout name', 60),
-    weekdays: [...new Set(list(d.weekdays, 'Weekdays', 7).map((x) => number(x, 'Weekday', 0, 6, { whole: true })))].sort(), // 0 is Monday
+  const cleanWorkout = (d, weekday, id) => ({
+    id, name: text(d.name, 'Workout name', 60, false) || 'Workout', weekdays: [weekday],
     exercises: list(d.exercises, 'Exercises in a day', 30).map((x) => {
       const video = text(x.video, 'Video link', 400, false);
       if (video && !/^https:\/\//i.test(video)) fail('Video links need to start with https://');
@@ -124,7 +157,7 @@ export function createCore({ store, crypto, now = () => new Date() }) {
         reps: text(String(x.reps ?? ''), 'Reps', 20), rest: text(x.rest, 'Rest', 20, false), note: text(x.note, 'Note', 300, false), video,
       };
     }),
-  }));
+  });
 
   // Everything recorded about one client, from the start of the week 12 weeks back.
   function clientRecord(c, today) {
@@ -133,8 +166,7 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     return {
       steps: recent('step_logs'), cardio: recent('cardio_logs'), workouts: recent('workout_logs'), meals: recent('meal_logs'),
       weights: store.find('weight_logs', { client_id: c.id }).sort((a, b) => (a.week < b.week ? -1 : 1)),
-      mealPlan: c.meal_plan_id ? store.get('meal_plans', { id: c.meal_plan_id }) : null,
-      workoutPlan: c.workout_plan_id ? store.get('workout_plans', { id: c.workout_plan_id }) : null,
+      mealPlan: planOf(c, 'meal'), workoutPlan: planOf(c, 'workout'),
       goals: { steps: c.step_goal, cardio: c.cardio_goal, kg: c.target_kg },
     };
   }
@@ -145,7 +177,7 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     const w = r.weights;
     return {
       id: c.id, name: c.name, email: c.email, active: !!c.active, signedIn: !c.must_change, lastSeen: c.last_seen,
-      mealPlan: r.mealPlan?.name ?? null, workoutPlan: r.workoutPlan?.name ?? null, goals: r.goals,
+      mealDays: new Set(r.mealPlan?.meals.map((m) => m.day)).size, trainingDays: r.workoutPlan?.days.length ?? 0, goals: r.goals,
       avgSteps: st.length ? Math.round(sum(st, 'steps') / st.length) : null,
       cardio: sum(r.cardio.filter((x) => x.date >= week), 'minutes'),
       workouts: r.workouts.filter((x) => x.date >= week).length,
@@ -157,8 +189,8 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     step_goal: number(b.stepGoal, 'Daily step goal', 0, 100000, { whole: true, required: false }),
     cardio_goal: number(b.cardioGoal, 'Weekly cardio goal', 0, 3000, { whole: true, required: false }),
     target_kg: number(b.targetKg, 'Target weight', 25, 400, { required: false }),
-    notes: text(b.notes, 'Notes', 2000, false),
   });
+  const notesFrom = (b) => text(b.notes, 'Notes', 2000, false);
   const upsert = (t, key, patch) => {
     const old = store.get(t, key);
     if (old) store.update(t, old.id, patch); else store.insert(t, { ...key, ...patch });
@@ -206,26 +238,31 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     },
   };
 
+  // Plans this coach can copy into a client's week: other clients' plans, and shared plans from before each client had their own.
+  function sources(u, c) {
+    const names = new Map(store.find('users', { coach_id: u.coach_id, role: 'client' }).map((x) => [x.id, x.name]));
+    return Object.fromEntries(Object.entries(PLAN).map(([kind, [table, , field]]) => [kind, store.find(table, { coach_id: u.coach_id })
+      .filter((p) => p.client_id !== c.id && p[field].length).map((p) => ({ id: p.id, name: p.client_id ? names.get(p.client_id) : `${p.name} (saved plan)` }))]));
+  }
   const coach = {
     clients: (b, u) => ({ clients: store.find('users', { coach_id: u.coach_id, role: 'client' }).map((c) => summary(c, todayOf(b))) }),
     client(b, u) {
       const c = ownClient(u, b.id);
-      return { client: { ...summary(c, todayOf(b)), notes: c.notes, mealPlanId: c.meal_plan_id, workoutPlanId: c.workout_plan_id }, record: clientRecord(c, todayOf(b)), plans: coach.plans(b, u) };
+      return { client: { ...summary(c, todayOf(b)), notes: c.notes }, record: clientRecord(c, todayOf(b)), copyFrom: sources(u, c) };
     },
     async addClient(b, u) {
-      const name = text(b.name, 'Name', 80), goals = goalsFrom(b);
-      const meal = b.mealPlanId ? ownPlan(u, 'meal', b.mealPlanId).id : null;
-      const workout = b.workoutPlanId ? ownPlan(u, 'workout', b.workoutPlanId).id : null;
-      const { password, row } = await newLogin({ role: 'client', coach_id: u.coach_id, name, email: emailOf(b.email), ...goals, meal_plan_id: meal, workout_plan_id: workout });
+      const name = text(b.name, 'Name', 80), goals = goalsFrom(b), notes = notesFrom(b);
+      const { password, row } = await newLogin({ role: 'client', coach_id: u.coach_id, name, email: emailOf(b.email), ...goals, notes });
       const id = store.insert('users', row);
       return { id, name, email: row.email, password, slug: store.get('coaches', { id: u.coach_id }).slug };
     },
     saveClient(b, u) {
       const c = ownClient(u, b.id), email = emailOf(b.email), other = store.get('users', { email });
       if (other && other.id !== c.id) fail('That email address already has a login.', 409);
-      store.update('users', c.id, { name: text(b.name, 'Name', 80), email, ...goalsFrom(b) });
+      store.update('users', c.id, { name: text(b.name, 'Name', 80), email, notes: notesFrom(b) });
       return {};
     },
+    saveTargets(b, u) { store.update('users', ownClient(u, b.id).id, goalsFrom(b)); return {}; },
     resetClient: (b, u) => resetLogin(ownClient(u, b.id)),
     setClientActive(b, u) {
       const c = ownClient(u, b.id);
@@ -242,31 +279,25 @@ export function createCore({ store, crypto, now = () => new Date() }) {
       });
       return {};
     },
-    plans(b, u) {
-      const clients = store.find('users', { coach_id: u.coach_id, role: 'client' });
-      const withUse = (kind) => store.find(PLAN[kind][0], { coach_id: u.coach_id }).map((p) => ({ ...p, usedBy: clients.filter((c) => c[PLAN[kind][1]] === p.id).map((c) => c.name) }));
-      return { meal: withUse('meal'), workout: withUse('workout') };
-    },
-    savePlan(b, u) {
-      const [table, , field] = kindOf(b.kind);
-      const row = { name: text(b.plan?.name, 'Plan name', 80), notes: text(b.plan?.notes, 'Notes', 2000, false), [field]: b.kind === 'meal' ? cleanMeals(b.plan.meals) : cleanDays(b.plan.days) };
-      if (!row[field].length) fail(b.kind === 'meal' ? 'Add at least one meal.' : 'Add at least one workout day.');
-      const used = b.kind === 'workout' ? row.days.flatMap((d) => d.weekdays) : [];
-      if (new Set(used).size < used.length) fail('Each weekday can have one workout.');
-      if (b.plan.id) { const id = ownPlan(u, b.kind, b.plan.id).id; store.update(table, id, row); return { id }; }
-      return { id: store.insert(table, { ...row, coach_id: u.coach_id }) };
-    },
-    deletePlan(b, u) {
-      const [table, ref] = kindOf(b.kind), p = ownPlan(u, b.kind, b.id);
-      store.transaction(() => {
-        for (const c of store.find('users', { coach_id: u.coach_id, [ref]: p.id })) store.update('users', c.id, { [ref]: null });
-        store.remove(table, { id: p.id });
+    // Saves one weekday of a client's plan, and the same content on any other weekdays picked. An empty day is a rest day.
+    saveDay(b, u) {
+      const c = ownClient(u, b.id), [, , field] = kindOf(b.kind), old = planOf(c, b.kind)?.[field] ?? [];
+      const on = [...new Set(list(b.weekdays, 'Weekdays', 7).map((x) => number(x, 'Weekday', 0, 6, { whole: true })))];
+      if (!on.length) fail('Pick a day.');
+      const dayOf = (x) => (b.kind === 'meal' ? x.day : x.weekdays[0]), kept = old.filter((x) => !on.includes(dayOf(x)));
+      const added = on.flatMap((w) => {
+        if (b.kind === 'meal') return cleanMeals(b.meals, w);
+        const d = cleanWorkout(b.workout ?? {}, w, old.find((x) => dayOf(x) === w)?.id ?? crypto.id());
+        return d.exercises.length ? [d] : [];
       });
+      savePlan(u, c, b.kind, { [field]: [...kept, ...added].sort((p, q) => (dayOf(p) ?? 7) - (dayOf(q) ?? 7)) });
       return {};
     },
-    assign(b, u) {
-      const c = ownClient(u, b.id), [, ref] = kindOf(b.kind);
-      store.update('users', c.id, { [ref]: b.planId ? ownPlan(u, b.kind, b.planId).id : null });
+    savePlanNotes(b, u) { const c = ownClient(u, b.id); kindOf(b.kind); savePlan(u, c, b.kind, { notes: notesFrom(b) }); return {}; },
+    copyPlan(b, u) {
+      const c = ownClient(u, b.id), [table, , field] = kindOf(b.kind);
+      const from = store.get(table, { id: Number(b.from), coach_id: u.coach_id }) ?? fail('Plan not found.', 404);
+      savePlan(u, c, b.kind, { notes: from.notes, [field]: from[field] });
       return {};
     },
     saveBrand(b, u) {
@@ -278,7 +309,7 @@ export function createCore({ store, crypto, now = () => new Date() }) {
   };
 
   function workoutFor(b, u) {
-    const plan = u.workout_plan_id && store.get('workout_plans', { id: u.workout_plan_id });
+    const plan = planOf(u, 'workout');
     const day = plan?.days.find((d) => d.id === b.dayId) ?? fail('That workout is no longer in your plan.', 404);
     const key = { client_id: u.id, date: dateOf(b), plan_id: plan.id, day_id: day.id };
     return { day, key, log: store.get('workout_logs', key) };
@@ -294,9 +325,9 @@ export function createCore({ store, crypto, now = () => new Date() }) {
     // One weigh-in per week: logging again in the same week replaces it.
     logWeight(b, u) { const date = dateOf(b); upsert('weight_logs', { client_id: u.id, week: mondayOf(date) }, { date, kg: number(b.kg, 'Weight', 25, 400) }); return {}; },
     toggleMeal(b, u) {
-      const plan = u.meal_plan_id && store.get('meal_plans', { id: u.meal_plan_id });
-      if (!plan || !plan.meals.some((m) => m.id === b.mealId)) fail('That meal is no longer in your plan.', 404);
-      const key = { client_id: u.id, date: dateOf(b), plan_id: plan.id, meal_id: b.mealId };
+      const plan = planOf(u, 'meal'), date = dateOf(b);
+      if (!plan?.meals.some((m) => m.id === b.mealId && m.day === weekdayOf(date))) fail('That meal is no longer in your plan.', 404);
+      const key = { client_id: u.id, date, plan_id: plan.id, meal_id: b.mealId };
       store.remove('meal_logs', key);
       if (b.done) store.insert('meal_logs', key);
       return {};

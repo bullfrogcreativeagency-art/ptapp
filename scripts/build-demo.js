@@ -23,7 +23,7 @@ ${read('public/styles.css')}
 <div id="app"></div><dialog id="dlg" aria-labelledby="dlg-title"></dialog><div id="toast" role="status"></div>
 <script type="module">
 ${strip(read('src/schema.js'))}
-${scope('ApiError, addDays, mondayOf, createCore', read('src/core.js'))}
+${scope('ApiError, addDays, mondayOf, weekdayOf, createCore', read('src/core.js'))}
 ${scope('memoryStore', read('src/store-memory.js'))}
 ${scope('seed', read('src/seed.js'))}
 {

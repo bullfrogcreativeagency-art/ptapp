@@ -55,12 +55,13 @@ function paint(b) {
 /* ---------- state ---------- */
 const slug = window.PT_API ? null : /^\/p\/([a-z0-9-]+)/.exec(location.pathname)?.[1];
 let S = { user: null, brand: null };
-let draft = null; // plan being edited
+let draft = null; // the day of a plan being edited
+const edits = new Map(); // days with unsaved changes, by client, plan and weekday
 let view = 0; // guards against a slow screen painting over a newer one
 
 const NAV = {
   owner: [['coaches', 'Coaches', I.people]],
-  coach: [['clients', 'Clients', I.people], ['meal-plans', 'Meal plans', I.meals], ['workout-plans', 'Workouts', I.workout], ['branding', 'Branding', I.brand]],
+  coach: [['clients', 'Clients', I.people], ['branding', 'Branding', I.brand]],
   client: [['workout', 'Workout plan', I.workout], ['meals', 'Meal plan', I.meals], ['weight', 'Weight tracker', I.progress], ['account', 'My account', I.account]],
 };
 
@@ -145,10 +146,15 @@ const workoutLog = (w, del) => `<li><div class="between"><h3>${esc(w.day_name)}<
 const delBtn = (kind, id, label) => `<button class="x" data-do="delLog" data-kind="${kind}" data-id="${id}" aria-label="Delete ${esc(label)}">×</button>`;
 
 /* ---------- client ---------- */
-const mealKcal = (m) => total(m.items, 'kcal');
 const macros = (items) => `${n(total(items, 'kcal'))} kcal, ${n(total(items, 'protein'))} g protein, ${n(total(items, 'carbs'))} g carbs, ${n(total(items, 'fat'))} g fat`;
-const ate = (r, m) => r.meals.some((l) => l.date === today() && l.meal_id === m.id && l.plan_id === r.mealPlan.id);
-const mealTick = (r, m) => `<button class="tick" data-do="meal" data-id="${esc(m.id)}" aria-pressed="${ate(r, m)}"><span class="box">${TICK}</span><span><h3>${esc(m.name)}</h3><span class="dim">${esc(m.time)}</span></span><span class="num">${n(mealKcal(m))} kcal</span></button>`;
+const mealsOn = (p, wd) => (p?.meals ?? []).filter((m) => m.day === wd);
+const ate = (r, m, date) => r.meals.some((l) => l.date === date && l.meal_id === m.id && l.plan_id === r.mealPlan.id);
+// The Monday to Sunday strip. mark(date) says what goes under each date: { text or done, on, label }.
+const weekStrip = (tab, date, mark) => {
+  const start = monday(date), t = today();
+  return `<div class="cal"><div class="between"><a class="arrow" href="#${tab}-${plus(start, -7)}" aria-label="Previous week">${NEXT}</a><h1>${start === monday(t) ? 'This week' : `${fmt(start)} to ${fmt(plus(start, 6))}`}</h1><a class="arrow" href="#${tab}-${plus(start, 7)}" aria-label="Next week">${NEXT}</a></div>
+    <ol>${WD.map((l, i) => { const d = plus(start, i), k = mark(d); return `<li><a href="#${tab}-${d}" class="${k.on ? 'train' : ''}" ${d === date ? 'aria-current="date"' : ''} aria-label="${fmt(d, { weekday: 'long', day: 'numeric', month: 'long' })}, ${k.label}"><span>${l}</span><b>${at(d).getDate()}</b><span>${k.done ? TICK : k.text}</span></a></li>`; }).join('')}</ol></div>`;
+};
 const CARDIO = ['Walk', 'Run', 'Cycle', 'Row', 'Swim', 'Cross trainer', 'Stairs', 'Class', 'Other'];
 
 const NEXT = '<svg viewBox="0 0 24 24" width="24" fill="none" stroke="currentColor" stroke-width="2.500" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>';
@@ -169,7 +175,7 @@ const readSets = () => [...document.querySelectorAll('#dlg [data-set]')].map((r)
 const screens = {
   async workout(arg) {
     const m = /^(\d{4}-\d\d-\d\d)(?:-(\d+))?$/.exec(arg ?? ''), t = today(), date = m?.[1] ?? t;
-    const { record: r } = await api('client.home'), p = r.workoutPlan, start = monday(date);
+    const { record: r } = await api('client.home'), p = r.workoutPlan?.days.length ? r.workoutPlan : null;
     const logs = r.workouts.filter((w) => w.date === date), mine = logs.filter((w) => w.plan_id === p?.id);
     const byDay = Object.fromEntries(r.steps.map((s) => [s.date, s.steps])), week = days(7), goal = r.goals.steps, now = byDay[t] ?? 0, top = Math.max(goal ?? 0, ...week.map((d) => byDay[d] ?? 0), 1);
     const mins = total(r.cardio.filter((c) => c.date >= monday(t)), 'minutes');
@@ -178,9 +184,8 @@ const screens = {
     const idx = !p ? -1 : m?.[2] != null ? Number(m[2]) : logged >= 0 ? logged : planned(p, date), day = p?.days[idx];
     W = day ? { r, date, day } : null;
     const log = day && mine.find((w) => w.day_id === day.id), others = p ? p.days.map((d, i) => [d, i]).filter(([, i]) => i !== idx) : [];
-    const swap = date <= t && others.length ? `<div class="row">${others.map(([d, i]) => `<a class="btn small plain" href="#workout-${date}-${i}">${esc(d.name)}</a>`).join('')}</div>` : '';
-    const cal = `<div class="cal"><div class="between"><a class="arrow" href="#workout-${plus(start, -7)}" aria-label="Previous week">${NEXT}</a><h1>${start === monday(t) ? 'This week' : `${fmt(start)} to ${fmt(plus(start, 6))}`}</h1><a class="arrow" href="#workout-${plus(start, 7)}" aria-label="Next week">${NEXT}</a></div>
-      <ol>${WD.map((l, i) => { const d = plus(start, i), did = r.workouts.some((w) => w.date === d), train = did || (p && planned(p, d) >= 0); return `<li><a href="#workout-${d}" class="${train ? 'train' : ''}" ${d === date ? 'aria-current="date"' : ''} aria-label="${fmt(d, { weekday: 'long', day: 'numeric', month: 'long' })}, ${did ? 'workout logged' : train ? 'training day' : 'rest day'}"><span>${l}</span><b>${at(d).getDate()}</b><span>${did ? TICK : train ? 'Train' : 'Rest'}</span></a></li>`; }).join('')}</ol></div>`;
+    const swap = date <= t && others.length ? `<div class="row">${others.map(([d, i]) => `<a class="btn small plain" href="#workout-${date}-${i}">${esc(d.name)}${d.weekdays.length ? `, ${WD[d.weekdays[0]]}` : ''}</a>`).join('')}</div>` : '';
+    const cal = weekStrip('workout', date, (d) => { const done = r.workouts.some((w) => w.date === d), on = done || (!!p && planned(p, d) >= 0); return { done, on, text: on ? 'Train' : 'Rest', label: done ? 'workout logged' : on ? 'training day' : 'rest day' }; });
     const item = (x) => { const e = log?.entries.find((y) => y.id === x.id), open = drafts.get(x.id); return `<li><button class="go" data-do="exercise" data-id="${esc(x.id)}"><span class="box ${e ? 'on' : ''}">${TICK}</span><span class="grow"><h3>${esc(x.name)}</h3><span class="dim">${open ? 'Not saved yet' : e ? e.sets.map(setText).join(' / ') : `${esc(x.reps)} reps${x.rest ? `, rest ${esc(x.rest)}` : ''}`}</span></span><strong class="num">${plural(x.sets, 'set')}</strong>${NEXT}</button></li>`; };
     const main = !p ? '<p class="empty">Your coach has not added a workout plan yet.</p>'
       : day ? `<section><p class="dim">${nice(date)}</p><h2>${esc(day.name)}</h2><ul class="lines">${day.exercises.map(item).join('')}</ul>
@@ -196,10 +201,12 @@ const screens = {
       <section><div class="between"><h2>Cardio this week</h2><span class="num">${n(mins)}${r.goals.cardio ? ` of ${n(r.goals.cardio)}` : ''} min</span></div>${r.goals.cardio ? `<div class="meter"><i style="width:${Math.min(100, (mins / r.goals.cardio) * 100)}%"></i></div>` : ''}
         <form class="panel" data-form="cardio" style="margin-top:14px"><label>Activity<select id="type" name="type">${CARDIO.map((c) => `<option>${c}</option>`).join('')}</select></label><div class="two"><label>Minutes<input id="minutes" name="minutes" type="number" inputmode="numeric" min="1" max="1440" required></label><label>Distance (km)<input id="km" name="km" type="number" inputmode="decimal" step="0.01" min="0" max="1000" placeholder="Optional"></label></div><button class="btn">Add cardio</button></form></section></div>`];
   },
-  async meals() {
-    const { record: r } = await api('client.home'), p = r.mealPlan;
-    if (!p) return ['meals', title('Meal plan'), '<p class="empty">Your coach has not added a meal plan yet.</p>'];
-    return ['meals', title(esc(p.name), macros(p.meals.flatMap((m) => m.items)) + ' a day'), `<div class="stackd">${p.notes ? `<p class="notes">${esc(p.notes)}</p>` : ''}<div class="cols">${p.meals.map((m) => `<section>${mealTick(r, m)}<ul class="lines" style="margin-top:8px">${m.items.map((i) => `<li class="between"><span>${esc(i.food)}<br><span class="dim">${esc(i.amount)}</span></span><span class="num dim">${n(i.kcal)} kcal</span></li>`).join('')}</ul><p class="dim" style="margin-top:8px">${macros(m.items)}</p></section>`).join('')}</div></div>`];
+  async meals(arg) {
+    const t = today(), date = /^\d{4}-\d\d-\d\d$/.test(arg ?? '') ? arg : t, { record: r } = await api('client.home'), p = r.mealPlan, list = mealsOn(p, weekday(date));
+    const strip = weekStrip('meals', date, (d) => { const m = mealsOn(p, weekday(d)), k = m.filter((x) => ate(r, x, d)).length; return { on: !!m.length, done: !!m.length && k === m.length, text: m.length ? `${k}/${m.length}` : '–', label: m.length ? `${k} of ${plural(m.length, 'meal')} eaten` : 'no meals planned' }; });
+    const head = (m) => { const inner = `<span><h3>${esc(m.name)}</h3><span class="dim">${esc(m.time)}</span></span><span class="num">${n(total(m.items, 'kcal'))} kcal</span>`, done = ate(r, m, date); return date > t ? `<div class="between">${inner}</div>` : `<button class="tick" data-do="meal" data-id="${esc(m.id)}" data-date="${date}" aria-pressed="${done}"><span class="box">${TICK}</span>${inner}</button>`; };
+    return ['meals', strip, !p?.meals.length ? '<p class="empty">Your coach has not added a meal plan yet.</p>' : `<div class="stackd"><div><p class="dim">${nice(date)}</p><h2>${list.length ? `${n(total(list.flatMap((m) => m.items), 'kcal'))} kcal` : 'No meals planned'}</h2>${list.length ? `<p>${macros(list.flatMap((m) => m.items)).replace(/^.*? kcal, /, '')}</p>` : ''}</div>
+      ${list.map((m) => `<section>${head(m)}<ul class="lines" style="margin-top:8px">${m.items.map((i) => `<li class="between"><span>${esc(i.food)}<br><span class="dim">${esc(i.amount)}</span></span><span class="num dim">${n(i.kcal)} kcal</span></li>`).join('')}</ul></section>`).join('')}${p.notes ? `<p class="notes dim">${esc(p.notes)}</p>` : ''}</div>`];
   },
   async weight() {
     const { record: r } = await api('client.home'), w = r.weights, last = w.at(-1), weighed = last?.week === monday(today()), diff = w.length > 1 ? last.kg - w[0].kg : 0, goal = r.goals.kg;
@@ -223,27 +230,18 @@ const screens = {
   /* ---------- coach ---------- */
   async clients() {
     const { clients } = await api('coach.clients'), on = clients.filter((c) => c.active), off = clients.filter((c) => !c.active), due = on.filter((c) => !c.weighedIn);
-    const row = (c) => `<tr><td><a href="#client-${c.id}">${esc(c.name)}</a><br><span class="dim">${!c.signedIn ? 'Has not logged in yet' : [c.workoutPlan ?? 'No workout plan', c.mealPlan ?? 'No meal plan'].map(esc).join(', ')}</span></td>
+    const row = (c) => `<tr><td><a href="#client-${c.id}">${esc(c.name)}</a><br><span class="dim">${!c.signedIn ? 'Has not logged in yet' : `${c.trainingDays ? `${plural(c.trainingDays, 'training day')} a week` : 'No workout plan'}, ${c.mealDays ? (c.mealDays === 7 ? 'meals every day' : `meals on ${plural(c.mealDays, 'day')}`) : 'no meal plan'}`}</span></td>
       <td data-l="Steps a day">${c.avgSteps == null ? '–' : n(c.avgSteps)}</td><td data-l="Cardio">${n(c.cardio)} min</td><td data-l="Workouts">${c.workouts}</td><td data-l="Weight">${c.kg == null ? '–' : n(c.kg) + ' kg'}</td><td data-l="Change">${c.change == null ? '–' : signed(c.change) + ' kg'}</td><td data-l="Weigh-in">${c.weighedIn ? 'Done' : '<strong>Due</strong>'}</td></tr>`;
     return ['clients', title(!on.length ? 'Add your first client' : due.length ? `${plural(due.length, 'client')} still to weigh in this week` : 'Everyone has weighed in this week'), `<div class="stackd"><section><div class="between"><h2>${plural(on.length, 'client')}</h2><button class="btn" data-do="addClient">Add client</button></div>
       ${on.length ? `<table class="people"><thead><tr><th>Client</th><th>Steps a day</th><th>Cardio</th><th>Workouts</th><th>Weight</th><th>Change</th><th>Weigh-in</th></tr></thead><tbody>${on.map(row).join('')}</tbody></table><p class="dim" style="margin-top:12px">Steps are the average of days logged in the last 7. Cardio and workouts are for this week. Change is since the first weigh-in.</p>` : '<p class="empty">Enter a name and email address, and the app makes a login you can send them.</p>'}</section>
       ${off.length ? `<section><h2>Paused</h2><ul class="lines">${off.map((c) => `<li><a href="#client-${c.id}">${esc(c.name)}</a></li>`).join('')}</ul></section>` : ''}</div>`];
   },
-  async client(id) {
-    const { client: c, record: r, plans } = await api('coach.client', { id }), ch = progressCharts(r);
-    const pick = (kind, cur) => `<label>${kind === 'meal' ? 'Meal plan' : 'Workout plan'}<select id="pick-${kind}" data-assign="${kind}" data-id="${c.id}"><option value="">None</option>${plans[kind].map((p) => `<option value="${p.id}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>`;
-    const mealsToday = r.mealPlan ? r.mealPlan.meals.filter((m) => ate(r, m)).length : 0;
-    return ['clients', title(esc(c.name), `${esc(c.email)}${!c.active ? ', paused' : c.signedIn ? '' : ', has not logged in yet'}`), `<div class="stackd"><div class="row"><a class="btn small plain" href="#clients">All clients</a><button class="btn small plain" data-do="editClient" data-id="${c.id}">Edit details and goals</button><button class="btn small plain" data-do="reset" data-op="coach.resetClient" data-id="${c.id}" data-name="${esc(c.name)}">New password</button></div>
-      <div class="cols"><section class="panel"><h2>Assigned plans</h2><div class="stackd" style="gap:14px">${pick('workout', c.workoutPlanId)}${pick('meal', c.mealPlanId)}</div><p class="dim" style="margin-top:10px">Changes show in the client's app straight away.</p></section>
-      <section><h2>This week</h2><div class="facts"><div><strong>${c.avgSteps == null ? '–' : n(c.avgSteps)}</strong><small>steps a day${c.goals.steps ? `, goal ${n(c.goals.steps)}` : ''}</small></div><div><strong>${n(c.cardio)}</strong><small>cardio min${c.goals.cardio ? `, goal ${n(c.goals.cardio)}` : ''}</small></div><div><strong>${c.workouts}</strong><small>workouts</small></div><div><strong>${c.weighedIn ? n(c.kg) + ' kg' : 'Due'}</strong><small>weigh-in</small></div>${r.mealPlan ? `<div><strong>${mealsToday} of ${r.mealPlan.meals.length}</strong><small>meals ticked today</small></div>` : ''}</div>${c.notes ? `<p class="notes" style="margin-top:18px"><strong>Private notes:</strong> ${esc(c.notes)}</p>` : ''}</section>
-      <section><h2>Weight, weekly (kg)</h2>${ch.weight}</section><section><h2>Steps, last 14 days</h2>${ch.steps}</section><section><h2>Cardio, minutes a week</h2>${ch.cardio}</section>
-      <section><h2>Recent workouts</h2>${r.workouts.length ? `<ul class="lines">${r.workouts.slice(-5).reverse().map((w) => workoutLog(w)).join('')}</ul>` : '<p class="empty dim">No workouts logged yet.</p>'}</section></div>
-      <div class="row"><button class="link" data-do="pauseClient" data-id="${c.id}" data-on="${c.active ? '' : 1}">${c.active ? 'Pause this client' : 'Let this client back in'}</button><button class="link bad" data-do="deleteClient" data-id="${c.id}" data-name="${esc(c.name)}">Delete client and their data</button></div></div>`];
+  async client(arg) {
+    const [, id, tab, wd] = /^(\d+)(?:-(workouts|meals)(?:-([0-6]))?)?$/.exec(arg) ?? [], { client: c, record: r, copyFrom } = await api('coach.client', { id });
+    const tabs = [['', 'Overview'], ['-workouts', 'Workout plan'], ['-meals', 'Meal plan']].map(([h, l]) => `<a href="#client-${c.id}${h}" ${h === (tab ? '-' + tab : '') ? 'aria-current="page"' : ''}>${l}</a>`).join('');
+    const hero = `<div class="hero"><a class="back" href="#clients">All clients</a><h1>${esc(c.name)}</h1><p>${esc(c.email)}${!c.active ? ', paused' : c.signedIn ? '' : ', has not logged in yet'}</p></div><div class="tabs">${tabs}</div>`;
+    return ['clients', hero, tab ? dayEditor(c, r, tab === 'meals' ? 'meal' : 'workout', wd == null ? weekday(today()) : Number(wd), copyFrom) : clientOverview(c, r)];
   },
-  'meal-plans': () => planList('meal'),
-  'workout-plans': () => planList('workout'),
-  'edit-meal': (id) => planEditor('meal', id),
-  'edit-workout': (id) => planEditor('workout', id),
   async branding() {
     const b = S.brand, link = window.PT_API ? `your-domain/p/${b.slug}` : `${location.origin}/p/${b.slug}`;
     return ['branding', title('Make it yours', 'Your clients see this name, logo and colour everywhere in the app.'), `<div class="cols"><form data-form="brand"><label>Business name<input id="brand" name="brand" maxlength="60" required value="${esc(b.brand)}"></label><label>Tagline <small>shown on the login screen</small><input id="tagline" name="tagline" maxlength="80" value="${esc(b.tagline)}"></label>
@@ -259,34 +257,50 @@ const screens = {
   },
 };
 
-async function planList(kind) {
-  const list = (await api('coach.plans'))[kind], meal = kind === 'meal';
-  return [`${kind}-plans`, title(meal ? 'Meal plans' : 'Workout plans', 'Write a plan once, then give it to as many clients as you like.'), `<section><div class="between"><h2>${plural(list.length, 'plan')}</h2><a class="btn" href="#edit-${kind}-new">New plan</a></div>${list.length ? `<ul class="lines">${list.map((p) => `<li class="between" style="flex-wrap:wrap"><div style="flex:1 1 260px"><h3><a href="#edit-${kind}-${p.id}">${esc(p.name)}</a></h3><div class="dim">${meal ? `${plural(p.meals.length, 'meal')}, ${n(total(p.meals.flatMap((m) => m.items), 'kcal'))} kcal a day` : p.days.map((d) => esc(d.name) + (d.weekdays?.length ? ` (${d.weekdays.map((w) => WD[w]).join(', ')})` : '')).join(', ')}</div><div class="dim">${p.usedBy.length ? 'Used by ' + p.usedBy.map(esc).join(', ') : 'Not assigned yet'}</div></div><div class="row"><button class="btn small plain" data-do="copyPlan" data-kind="${kind}" data-id="${p.id}">Duplicate</button><button class="btn small plain" data-do="deletePlan" data-kind="${kind}" data-id="${p.id}" data-name="${esc(p.name)}" data-used="${p.usedBy.length}">Delete</button></div></li>`).join('')}</ul>` : `<p class="empty">You have no ${meal ? 'meal' : 'workout'} plans yet.</p>`}</section>`];
+function clientOverview(c, r) {
+  const ch = progressCharts(r), t = today(), g = c.goals, meals = mealsOn(r.mealPlan, weekday(t)), byWeek = Object.fromEntries(r.weights.map((w) => [w.week, w]));
+  // Every week since they started, newest first, so missed check-ins stand out.
+  const weeks = []; if (r.weights.length) for (let w = monday(t); w >= r.weights[0].week && weeks.length < 26; w = plus(w, -7)) weeks.push(w);
+  const checkIn = (wk) => { const w = byWeek[wk], prev = r.weights.filter((x) => x.week < wk).at(-1), d = w && prev ? Math.round((w.kg - prev.kg) * 10) / 10 : null; return `<li class="between"><span>${w ? nice(w.date) : `Week of ${fmt(wk)}`}</span>${w ? `<span><strong class="num">${n(w.kg)} kg</strong> <span class="num dim">${d == null ? '' : d ? signed(d) : 'same'}</span></span>` : `<span class="${wk === monday(t) ? '' : 'dim'}">${wk === monday(t) ? '<strong>Due</strong>' : 'Missed'}</span>`}</li>`; };
+  return `<div class="stackd"><div class="cols">
+    <form class="panel" data-form="targets" data-id="${c.id}"><h2>Targets</h2>${goalFields(g)}<p class="err" role="alert"></p><button class="btn">Save targets</button></form>
+    <section><h2>This week</h2><div class="facts"><div><strong>${c.avgSteps == null ? '–' : n(c.avgSteps)}</strong><small>steps a day${g.steps ? `, target ${n(g.steps)}` : ''}</small></div><div><strong>${n(c.cardio)}</strong><small>cardio min${g.cardio ? `, target ${n(g.cardio)}` : ''}</small></div><div><strong>${c.workouts}${c.trainingDays ? ` of ${c.trainingDays}` : ''}</strong><small>workouts</small></div>${meals.length ? `<div><strong>${meals.filter((m) => ate(r, m, t)).length} of ${meals.length}</strong><small>meals ticked today</small></div>` : ''}</div>${c.notes ? `<p class="notes" style="margin-top:18px"><strong>Private notes:</strong> ${esc(c.notes)}</p>` : ''}</section>
+    <section><h2>Weight (kg)</h2>${ch.weight}</section><section><h2>Weekly check-ins</h2>${weeks.length ? `<ul class="lines">${weeks.slice(0, 6).map(checkIn).join('')}</ul>${weeks.length > 6 ? `<details class="fold"><summary>Earlier weeks</summary><ul class="lines">${weeks.slice(6).map(checkIn).join('')}</ul></details>` : ''}` : '<p class="empty dim">The first weigh-in will show here.</p>'}</section>
+    <section><h2>Steps, last 14 days</h2>${ch.steps}</section><section><h2>Cardio, minutes a week</h2>${ch.cardio}</section></div>
+    <section><h2>Recent workouts</h2>${r.workouts.length ? `<ul class="lines">${r.workouts.slice(-5).reverse().map((w) => workoutLog(w)).join('')}</ul>` : '<p class="empty dim">No workouts logged yet.</p>'}</section>
+    <div class="row"><button class="btn small plain" data-do="editClient" data-id="${c.id}">Edit details and notes</button><button class="btn small plain" data-do="reset" data-op="coach.resetClient" data-id="${c.id}" data-name="${esc(c.name)}">New password</button><button class="btn small plain" data-do="pauseClient" data-id="${c.id}" data-on="${c.active ? '' : 1}">${c.active ? 'Pause this client' : 'Let this client back in'}</button><button class="link bad" data-do="deleteClient" data-id="${c.id}" data-name="${esc(c.name)}">Delete client and their data</button></div></div>`;
 }
 
-const blankItem = { meal: () => ({ food: '', amount: '', kcal: '', protein: '', carbs: '', fat: '' }), workout: () => ({ id: uid(), name: '', sets: 3, reps: '10', rest: '60 sec', note: '', video: '' }) };
-const blankGroup = { meal: () => ({ id: uid(), name: '', time: '', items: [blankItem.meal()] }), workout: () => ({ id: uid(), name: '', weekdays: [], exercises: [blankItem.workout()] }) };
-const GROUP = { meal: 'meals', workout: 'days' }, ITEM = { meal: 'items', workout: 'exercises' };
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const newFood = () => ({ food: '', amount: '', kcal: '', protein: '', carbs: '', fat: '' });
+const newMeal = () => ({ id: uid(), name: '', time: '', items: [newFood()] });
+const newExercise = () => ({ id: uid(), name: '', sets: 3, reps: '10', rest: '60 sec', note: '', video: '' });
+const PART = { meal: 'meals', workout: 'workouts' };
 
-async function planEditor(kind, id) {
-  if (!draft || draft.kind !== kind || String(draft.key) !== String(id)) {
-    const found = id === 'new' ? null : (await api('coach.plans'))[kind].find((p) => String(p.id) === id);
-    if (id !== 'new' && !found) throw new Error('Plan not found.');
-    draft = { kind, key: id, usedBy: found?.usedBy ?? [], plan: found ?? { name: '', notes: '', [GROUP[kind]]: [blankGroup[kind]()] } };
-  }
-  const p = draft.plan, G = GROUP[kind], It = ITEM[kind];
+// One weekday of a client's plan. Days left with unsaved changes stay in `edits`, so a coach can move around the week.
+function dayEditor(c, r, kind, wd, copyFrom) {
+  const meal = kind === 'meal', plan = meal ? r.mealPlan : r.workoutPlan, base = `client-${c.id}-${PART[kind]}`, keyOf = (d) => `${c.id}-${kind}-${d}`;
+  const saved = (d) => (meal ? { meals: mealsOn(plan, d) } : (plan?.days.find((x) => x.weekdays[0] === d) ?? { name: '', exercises: [] }));
+  draft = edits.get(keyOf(wd)) ?? { key: keyOf(wd), kind, id: c.id, wd, also: [], day: structuredClone(saved(wd)) };
+  const D = draft.day, rows = meal ? D.meals : D.exercises, any = meal ? plan?.meals.length : plan?.days.length;
   const f = (label, path, v, attrs = '') => `<label>${label}<input id="f-${path.replaceAll('.', '-')}" data-path="${path}" value="${esc(v)}" ${attrs}></label>`;
-  const num = 'type="number" inputmode="decimal" min="0" step="0.1"';
+  const num = 'type="number" inputmode="decimal" min="0" step="any"';
   const rm = (g, i, what) => `<button type="button" class="x" data-do="rm" data-g="${g}" ${i == null ? '' : `data-i="${i}"`} aria-label="Remove ${what}">×</button>`;
-  const body = p[G].map((g, gi) => `<div class="block"><div class="between" style="align-items:end"><div class="two" style="flex:1">${f(kind === 'meal' ? 'Meal' : 'Workout', `${G}.${gi}.name`, g.name, `required maxlength="60" placeholder="${kind === 'meal' ? 'Breakfast' : 'Upper body'}"`)}${kind === 'meal' ? f('Time', `${G}.${gi}.time`, g.time, 'maxlength="20" placeholder="8:00"') : ''}</div>${rm(gi, null, kind === 'meal' ? 'meal' : 'workout')}</div>
-    ${kind === 'workout' ? `<div role="group" aria-label="Training days"><div class="lbl">Training days</div><div class="wdays">${WD.map((l, d) => `<button type="button" data-do="weekday" data-g="${gi}" data-d="${d}" aria-pressed="${!!g.weekdays?.includes(d)}">${l}</button>`).join('')}</div></div>` : ''}
-    ${g[It].map((x, i) => { const at = `${G}.${gi}.${It}.${i}`; return kind === 'meal'
-      ? `<div class="item food">${f('Food', at + '.food', x.food, 'required maxlength="120"')}${f('Amount', at + '.amount', x.amount, 'maxlength="40"')}${f('kcal', at + '.kcal', x.kcal, num)}${f('Protein', at + '.protein', x.protein, num)}${f('Carbs', at + '.carbs', x.carbs, num)}${f('Fat', at + '.fat', x.fat, num)}${rm(gi, i, 'food')}</div>`
-      : `<div class="item exer">${f('Exercise', at + '.name', x.name, 'required maxlength="80"')}${f('Sets', at + '.sets', x.sets, 'type="number" inputmode="numeric" min="1" max="20" required')}${f('Reps', at + '.reps', x.reps, 'required maxlength="20"')}${f('Rest', at + '.rest', x.rest, 'maxlength="20"')}${rm(gi, i, 'exercise')}<div class="wide">${f('Coaching note', at + '.note', x.note, 'maxlength="300"')}${f('Video link', at + '.video', x.video, 'type="url" placeholder="https://"')}</div></div>`; }).join('')}
-    <div class="between" style="flex-wrap:wrap"><button type="button" class="btn small plain" data-do="add" data-g="${gi}">${kind === 'meal' ? 'Add food' : 'Add exercise'}</button>${kind === 'meal' ? `<span class="dim" data-sum="${gi}">${macros(g.items)}</span>` : ''}</div></div>`).join('');
-  return [`${kind}-plans`, title(id === 'new' ? `New ${kind} plan` : `Edit ${kind} plan`, draft.usedBy.length ? `Saving updates it for ${draft.usedBy.map(esc).join(', ')}.` : ''), `<form data-form="plan"><div class="cols" style="gap:16px">${f('Plan name', 'name', p.name, 'required maxlength="80"')}<label>Notes for the client<textarea id="f-notes" data-path="notes" maxlength="2000">${esc(p.notes)}</textarea></label></div>${body}<div><button type="button" class="btn plain" data-do="add">${kind === 'meal' ? 'Add meal' : 'Add workout'}</button>${kind === 'workout' ? '<p class="dim" style="margin-top:10px">Any weekday you leave unpicked shows as a rest day.</p>' : ''}</div>
-    <div class="save"><p class="err" role="alert"></p><div class="row"><button class="btn">Save plan</button><a class="btn plain" href="#${kind}-plans" data-do="dropDraft">Cancel</a>${kind === 'meal' ? `<strong data-sum="all">${macros(p.meals.flatMap((m) => m.items))}</strong>` : ''}</div></div></form>`];
+  const strip = `<ol class="days">${WD.map((l, d) => { const s = saved(d), k = total(meal ? s.meals.flatMap((m) => m.items) : [], 'kcal'), on = (meal ? s.meals : s.exercises).length; return `<li><a href="#${base}-${d}" class="${on ? 'on' : ''}" ${d === wd ? 'aria-current="true"' : ''} aria-label="${DAYS[d]}"><strong>${l}</strong><span>${edits.has(keyOf(d)) ? 'Unsaved' : meal ? (on ? n(Math.round(k)) : '–') : on ? 'Train' : 'Rest'}</span>${!meal && on ? `<em>${esc(s.name)}</em>` : meal && on ? '<em>kcal</em>' : ''}</a></li>`; }).join('')}</ol>`;
+  const body = meal ? rows.map((m, g) => `<div class="block"><div class="between" style="align-items:end"><div class="two" style="flex:1">${f('Meal', `meals.${g}.name`, m.name, 'required maxlength="60" placeholder="Breakfast"')}${f('Time', `meals.${g}.time`, m.time, 'maxlength="20" placeholder="8:00"')}</div>${rm(g, null, 'meal')}</div>
+      ${m.items.map((x, i) => { const p = `meals.${g}.items.${i}`; return `<div class="item food">${f('Food', p + '.food', x.food, 'required maxlength="120"')}${f('Amount', p + '.amount', x.amount, 'maxlength="40"')}${f('kcal', p + '.kcal', x.kcal, num)}${f('Protein', p + '.protein', x.protein, num)}${f('Carbs', p + '.carbs', x.carbs, num)}${f('Fat', p + '.fat', x.fat, num)}${rm(g, i, 'food')}</div>`; }).join('')}
+      <div class="between" style="flex-wrap:wrap"><button type="button" class="btn small plain" data-do="add" data-g="${g}">Add food</button><span class="dim" data-sum="${g}">${macros(m.items)}</span></div></div>`).join('')
+    : rows.length ? `<div class="block">${f('Workout name', 'name', D.name, 'maxlength="60" placeholder="Upper body"')}${rows.map((x, g) => { const p = `exercises.${g}`; return `<div class="item exer">${f('Exercise', p + '.name', x.name, 'required maxlength="80"')}${f('Sets', p + '.sets', x.sets, 'type="number" inputmode="numeric" min="1" max="20" required')}${f('Reps', p + '.reps', x.reps, 'required maxlength="20"')}${f('Rest', p + '.rest', x.rest, 'maxlength="20"')}${rm(g, null, 'exercise')}<div class="wide">${f('Coaching note', p + '.note', x.note, 'maxlength="300"')}${f('Video link', p + '.video', x.video, 'type="url" placeholder="https://"')}</div></div>`; }).join('')}</div>` : '';
+  const others = WD.map((l, d) => [l, d]).filter(([, d]) => d !== wd);
+  return `<div class="stackd">${strip}
+    <form class="stackd" style="gap:18px" data-form="day"><h2>${DAYS[wd]}</h2>${rows.length ? body : `<div class="empty"><h3>${meal ? 'No meals planned' : 'Rest day'}</h3><p class="dim">${esc(c.name.split(' ')[0])} sees ${DAYS[wd]} as ${meal ? 'a day with no meals planned' : 'a rest day'}.</p></div>`}
+      <div class="row"><button type="button" class="btn plain" data-do="add">${meal ? 'Add meal' : rows.length ? 'Add exercise' : 'Add a workout'}</button>${rows.length ? `<button type="button" class="link" data-do="clearDay">${meal ? 'Clear this day' : 'Make it a rest day'}</button>` : ''}</div>
+      <div role="group" aria-label="Also use on"><div class="lbl">Also use this on</div><div class="wdays">${others.map(([l, d]) => `<button type="button" data-do="also" data-d="${d}" aria-pressed="${draft.also.includes(d)}">${l}</button>`).join('')}</div><p class="dim" style="margin-top:6px">Saving replaces what is on the days you pick.</p></div>
+      <div class="save"><p class="err" role="alert"></p><div class="row"><button class="btn">Save ${[wd, ...draft.also].sort().map((d) => WD[d]).join(', ')}</button>${edits.has(draft.key) ? '<button type="button" class="btn plain" data-do="undoDay">Undo changes</button>' : ''}${meal ? `<strong data-sum="all">${macros(rows.flatMap((m) => m.items))}</strong>` : ''}</div></div></form>
+    <div class="cols"><form class="panel" data-form="planNotes" data-id="${c.id}" data-kind="${kind}"><label>Note for ${esc(c.name.split(' ')[0])} <small>shown with the whole ${meal ? 'meal' : 'workout'} plan</small><textarea id="pnotes" name="notes" maxlength="2000">${esc(plan?.notes)}</textarea></label><button class="btn plain">Save note</button></form>
+    ${copyFrom[kind].length ? `<form class="panel" data-form="copyPlan" data-id="${c.id}" data-kind="${kind}" data-any="${any ? 1 : ''}" data-name="${esc(c.name)}"><label>Start from another plan <small>copies the whole week</small><select id="from" name="from">${copyFrom[kind].map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label><button class="btn plain">Copy into this plan</button></form>` : ''}</div></div>`;
 }
+const touch = () => { if (draft) edits.set(draft.key, draft); };
 
 /* ---------- routing ---------- */
 async function render({ keep = false } = {}) {
@@ -295,10 +309,9 @@ async function render({ keep = false } = {}) {
   if (!S.user) return loginScreen();
   if (S.user.mustChange) return firstPassword();
   const home = NAV[S.user.role][0][0], hash = location.hash.slice(1) || home;
-  const m = /^(edit-meal|edit-workout|client|workout)-(.+)$/.exec(hash), name = NAV[S.user.role].some(([h]) => h === hash) ? hash : m?.[1];
-  const ok = NAV[S.user.role].some(([h]) => h === name) || (S.user.role === 'coach' && m && m[1] !== 'workout');
+  const m = /^(client|workout|meals)-(.+)$/.exec(hash), name = NAV[S.user.role].some(([h]) => h === hash) ? hash : m?.[1];
+  const ok = NAV[S.user.role].some(([h]) => h === name) || (S.user.role === 'coach' && m?.[1] === 'client');
   if (!ok) { if (location.hash.slice(1) === home) return; setHash('#' + home); return render(); }
-  if (!name.startsWith('edit-')) draft = null;
   try {
     const [active, hero, body] = await screens[name](m && name === m[1] ? m[2] : undefined);
     if (mine !== view) return;
@@ -327,17 +340,18 @@ function showLogin(c, isCoach) {
   const msg = `Hi ${c.name.split(' ')[0]}, your ${isCoach ? 'coach account' : 'training app'} is ready.\n\nLog in: ${link}\nEmail: ${c.email}\nTemporary password: ${c.password}\n\nYou will choose your own password the first time you log in.`;
   open(`<h2 id="dlg-title">Send ${esc(c.name)} their login</h2><p>This password is shown only once. The app does not send emails yet, so copy this and send it yourself.</p><p class="cred" id="msg" style="margin-block:16px">${esc(msg)}</p><div class="row"><button class="btn" data-do="copy">Copy message</button><button class="btn plain" data-do="close">Done</button></div>`);
 }
-const goalFields = (g = {}, notes = '') => `<div class="two"><label>Daily steps goal<input id="stepGoal" name="stepGoal" type="number" min="0" max="100000" value="${esc(g.steps ?? '')}"></label><label>Weekly cardio (min)<input id="cardioGoal" name="cardioGoal" type="number" min="0" max="3000" value="${esc(g.cardio ?? '')}"></label><label>Target weight (kg)<input id="targetKg" name="targetKg" type="number" step="0.1" min="25" max="400" value="${esc(g.kg ?? '')}"></label></div><label>Private notes <small>only you see these</small><textarea id="cnotes" name="notes" maxlength="2000">${esc(notes)}</textarea></label>`;
+const goalFields = (g = {}) => `<div class="two"><label>Steps a day<input id="stepGoal" name="stepGoal" type="number" inputmode="numeric" min="0" max="100000" value="${esc(g.steps ?? '')}"></label><label>Cardio a week (min)<input id="cardioGoal" name="cardioGoal" type="number" inputmode="numeric" min="0" max="3000" value="${esc(g.cardio ?? '')}"></label><label>Target weight (kg)<input id="targetKg" name="targetKg" type="number" inputmode="decimal" step="0.1" min="25" max="400" value="${esc(g.kg ?? '')}"></label></div>`;
+const noteField = (notes = '') => `<label>Private notes <small>only you see these</small><textarea id="cnotes" name="notes" maxlength="2000">${esc(notes)}</textarea></label>`;
 const formEnd = (l) => `<p class="err" role="alert"></p><div class="row"><button class="btn">${l}</button><button type="button" class="btn plain" data-do="close">Cancel</button></div></form>`;
 
 /* ---------- actions ---------- */
 const act = {
-  async logout() { await api('logout'); S.user = null; if (!slug && !window.PT_API) S.brand = null; setHash(''); render(); },
+  async logout() { await api('logout'); edits.clear(); S.user = null; if (!slug && !window.PT_API) S.brand = null; setHash(''); render(); },
   retry: () => render(),
   close: () => dlg.close(),
   async yes() { await onYes(); dlg.close(); },
   async copy() { try { await navigator.clipboard.writeText($('#msg').textContent); toast('Copied'); } catch { getSelection().selectAllChildren($('#msg')); toast('Press copy on your keyboard'); } },
-  async meal(b) { const done = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', done); try { await api('client.toggleMeal', { mealId: b.dataset.id, done }); } catch (e) { b.setAttribute('aria-pressed', !done); throw e; } },
+  async meal(b) { const done = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', done); try { await api('client.toggleMeal', { mealId: b.dataset.id, date: b.dataset.date, done }); } catch (e) { b.setAttribute('aria-pressed', !done); throw e; } render({ keep: true }); },
   exercise(b) {
     const x = W.day.exercises.find((e) => e.id === b.dataset.id), same = (w) => w.date === W.date && w.day_id === W.day.id;
     const find = (w) => w?.entries.find((e) => e.id === x.id), saved = find(W.r.workouts.find(same)), past = W.r.workouts.filter((w) => w.date < W.date && find(w)).at(-1), last = find(past);
@@ -350,31 +364,26 @@ const act = {
       <div><button type="button" class="link" data-do="sameSets">Copy set 1 to the other sets</button></div><p class="err" role="alert"></p><button class="btn">Save ${esc(x.name)}</button></form>`}`);
   },
   sameSets() { const [a, ...rest] = document.querySelectorAll('#dlg [data-set]'); for (const r of rest) for (const i of r.querySelectorAll('input')) i.value = $(`[data-k=${i.dataset.k}]`, a).value; drafts.set($('#dlg form').dataset.id, readSets()); },
-  weekday(b) {
-    const { days } = draft.plan, d = Number(b.dataset.d), g = days[b.dataset.g], had = g.weekdays?.includes(d);
-    for (const x of days) x.weekdays = (x.weekdays ?? []).filter((v) => v !== d); // a weekday holds one workout
-    if (!had) g.weekdays.push(d);
-    render({ keep: true });
-  },
   delLog(b) { ask('Delete this entry?', b.getAttribute('aria-label').replace('Delete ', ''), 'Delete', async () => { await api('client.deleteLog', { kind: b.dataset.kind, id: b.dataset.id }); render({ keep: true }); }); },
-  async addClient() {
-    const p = await api('coach.plans'), sel = (k, l) => `<label>${l}<select id="${k}PlanId" name="${k}PlanId"><option value="">None yet</option>${p[k].map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>`;
-    open(`<h2 id="dlg-title">Add client</h2><form data-form="addClient"><label>Name<input id="cname" name="name" maxlength="80" required></label><label>Email address<input id="cemail" name="email" type="email" required></label><div class="two">${sel('workout', 'Workout plan')}${sel('meal', 'Meal plan')}</div>${goalFields({ steps: 10000, cardio: 90 })}${formEnd('Create login')}`);
-  },
+  addClient() { open(`<h2 id="dlg-title">Add client</h2><form data-form="addClient"><label>Name<input id="cname" name="name" maxlength="80" required></label><label>Email address<input id="cemail" name="email" type="email" required></label>${goalFields({ steps: 10000, cardio: 90 })}${noteField()}<p class="dim">Next, open the client to write their workout and meal plan.</p>${formEnd('Create login')}`); },
   async editClient(b) {
     const { client: c } = await api('coach.client', { id: b.dataset.id });
-    open(`<h2 id="dlg-title">Edit ${esc(c.name)}</h2><form data-form="saveClient" data-id="${c.id}"><label>Name<input id="cname" name="name" maxlength="80" required value="${esc(c.name)}"></label><label>Email address <small>used to log in</small><input id="cemail" name="email" type="email" required value="${esc(c.email)}"></label>${goalFields(c.goals, c.notes)}${formEnd('Save')}`);
+    open(`<h2 id="dlg-title">Edit ${esc(c.name)}</h2><form data-form="saveClient" data-id="${c.id}"><label>Name<input id="cname" name="name" maxlength="80" required value="${esc(c.name)}"></label><label>Email address <small>used to log in</small><input id="cemail" name="email" type="email" required value="${esc(c.email)}"></label>${noteField(c.notes)}${formEnd('Save')}`);
   },
   addCoach() { open(`<h2 id="dlg-title">Add coach</h2><form data-form="addCoach"><label>Business name <small>what clients see</small><input id="bname" name="brand" maxlength="60" required></label><label>Coach's name<input id="cname" name="name" maxlength="80" required></label><label>Email address<input id="cemail" name="email" type="email" required></label><label>Brand colour<input id="ccolor" name="color" type="color" value="#1f4fd8"></label>${formEnd('Create login')}`); },
   reset(b) { ask(`Make a new password for ${b.dataset.name}?`, 'Their current password stops working and they are logged out everywhere.', 'Make new password', async () => { const c = await api(b.dataset.op, { id: b.dataset.id }); setTimeout(() => { showLogin(c, b.dataset.op.startsWith('owner')); render({ keep: true }); }); }); },
   async pauseClient(b) { await api('coach.setClientActive', { id: b.dataset.id, active: !!b.dataset.on }); toast(b.dataset.on ? 'They can log in again' : 'Paused. They can no longer log in.'); render({ keep: true }); },
   deleteClient(b) { ask(`Delete ${b.dataset.name}?`, 'This removes their login and everything they have logged. It cannot be undone.', 'Delete for good', async () => { await api('coach.deleteClient', { id: b.dataset.id }); go('clients'); }); },
   pauseCoach(b) { const run = async () => { await api('owner.setCoachActive', { id: b.dataset.id, active: !!b.dataset.on }); render({ keep: true }); }; if (b.dataset.on) return run(); ask(`Pause ${b.dataset.name}?`, 'The coach and all their clients are logged out until you resume it. Nothing is deleted.', 'Pause', run); },
-  async copyPlan(b) { const p = (await api('coach.plans'))[b.dataset.kind].find((x) => x.id === Number(b.dataset.id)); const { id } = await api('coach.savePlan', { kind: b.dataset.kind, plan: { ...p, id: null, name: `${p.name.slice(0, 70)} (copy)` } }); go(`edit-${b.dataset.kind}-${id}`); },
-  deletePlan(b) { const u = Number(b.dataset.used); ask(`Delete ${b.dataset.name}?`, u ? `${plural(u, 'client')} will have no ${b.dataset.kind} plan until you assign another.` : 'It is not assigned to anyone.', 'Delete plan', async () => { await api('coach.deletePlan', { kind: b.dataset.kind, id: b.dataset.id }); render({ keep: true }); }); },
-  add(b) { const { kind, plan } = draft, g = plan[GROUP[kind]]; if (b.dataset.g == null) g.push(blankGroup[kind]()); else g[b.dataset.g][ITEM[kind]].push(blankItem[kind]()); render({ keep: true }); },
-  rm(b) { const { kind, plan } = draft, g = plan[GROUP[kind]]; if (b.dataset.i == null) g.splice(b.dataset.g, 1); else g[b.dataset.g][ITEM[kind]].splice(b.dataset.i, 1); render({ keep: true }); },
-  dropDraft() { draft = null; },
+  add(b) {
+    const d = draft.day;
+    if (draft.kind === 'workout') d.exercises.push(newExercise()); else if (b.dataset.g == null) d.meals.push(newMeal()); else d.meals[b.dataset.g].items.push(newFood());
+    touch(); render({ keep: true });
+  },
+  rm(b) { const d = draft.day, list = draft.kind === 'workout' ? d.exercises : d.meals; if (b.dataset.i == null) list.splice(b.dataset.g, 1); else list[b.dataset.g].items.splice(b.dataset.i, 1); touch(); render({ keep: true }); },
+  clearDay() { if (draft.kind === 'workout') draft.day.exercises = []; else draft.day.meals = []; touch(); render({ keep: true }); },
+  also(b) { const d = Number(b.dataset.d); draft.also = draft.also.includes(d) ? draft.also.filter((x) => x !== d) : [...draft.also, d]; touch(); render({ keep: true }); },
+  undoDay() { edits.delete(draft.key); render({ keep: true }); },
 };
 
 async function squareLogo(file) {
@@ -394,7 +403,18 @@ const submit = {
   async cardio(d) { await api('client.logCardio', d); toast('Cardio added'); render({ keep: true }); },
   async exercise(d, f) { await api('client.logExercise', { date: W.date, dayId: W.day.id, exerciseId: f.dataset.id, sets: readSets() }); drafts.set(f.dataset.id, null); dlg.close(); toast('Saved'); render({ keep: true }); },
   async note(d) { await api('client.workoutNote', { date: W.date, dayId: W.day.id, notes: d.notes }); toast('Note saved'); },
-  async plan() { await api('coach.savePlan', { kind: draft.kind, plan: draft.plan }); toast('Plan saved'); const k = draft.kind; draft = null; go(`${k}-plans`); },
+  async day() {
+    const { key, kind, id, wd, also, day } = draft, weekdays = [wd, ...also];
+    await api('coach.saveDay', { id, kind, weekdays, ...(kind === 'meal' ? { meals: day.meals } : { workout: day }) });
+    edits.delete(key); for (const d of also) edits.delete(`${id}-${kind}-${d}`);
+    toast(`${weekdays.sort().map((d) => WD[d]).join(', ')} saved`); render({ keep: true });
+  },
+  async planNotes(d, f) { await api('coach.savePlanNotes', { id: f.dataset.id, kind: f.dataset.kind, ...d }); toast('Note saved'); render({ keep: true }); },
+  copyPlan(d, f) {
+    const { id, kind, any, name } = f.dataset, run = async () => { await api('coach.copyPlan', { id, kind, from: d.from }); for (const k of [...edits.keys()]) if (k.startsWith(`${id}-${kind}-`)) edits.delete(k); toast('Plan copied'); render({ keep: true }); };
+    if (any) ask(`Replace ${name}'s ${kind} plan?`, 'The whole week is replaced with a copy. The other plan does not change.', 'Replace', run); else return run();
+  },
+  async targets(d, f) { await api('coach.saveTargets', { ...d, id: f.dataset.id }); toast('Targets saved'); render({ keep: true }); },
   async addClient(d) { const c = await api('coach.addClient', d); showLogin(c); render({ keep: true }); },
   async saveClient(d, f) { await api('coach.saveClient', { ...d, id: f.dataset.id }); dlg.close(); toast('Saved'); render({ keep: true }); },
   async addCoach(d) { const c = await api('owner.addCoach', d); showLogin(c, true); render({ keep: true }); },
@@ -414,17 +434,14 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('input', (e) => {
   const t = e.target, path = t.dataset.path;
   if (path && draft) {
-    const keys = path.split('.'), last = keys.pop(); keys.reduce((o, k) => o[k], draft.plan)[last] = t.value;
-    if (draft.kind === 'meal') document.querySelectorAll('[data-sum]').forEach((el) => { const m = draft.plan.meals; el.textContent = macros(el.dataset.sum === 'all' ? m.flatMap((x) => x.items) : m[el.dataset.sum].items); });
+    const keys = path.split('.'), last = keys.pop(); keys.reduce((o, k) => o[k], draft.day)[last] = t.value;
+    touch();
+    if (draft.kind === 'meal') document.querySelectorAll('[data-sum]').forEach((el) => { const m = draft.day.meals; el.textContent = macros(el.dataset.sum === 'all' ? m.flatMap((x) => x.items) : m[el.dataset.sum].items); });
   }
   if (t.dataset.k) drafts.set(t.closest('form').dataset.id, readSets()); // survives a locked phone
 });
-document.addEventListener('change', async (e) => {
-  const t = e.target; if (!t.dataset.assign) return;
-  try { await api('coach.assign', { kind: t.dataset.assign, id: t.dataset.id, planId: t.value }); toast('Plan assigned'); } catch (x) { toast(x.message); }
-  render({ keep: true });
-});
-addEventListener('hashchange', () => render());
+let place = '';
+addEventListener('hashchange', () => { const p = location.hash.replace(/-(workouts|meals)-\d$/, '-$1'); render({ keep: p === place }); place = p; });
 dlg.addEventListener('close', () => { if ($('[data-form=exercise]', dlg)) render({ keep: true }); });
 
 async function boot() {
@@ -436,5 +453,5 @@ async function boot() {
   try { Object.assign(S, await api('me')); } catch { /* not logged in */ }
   await render();
 }
-window.PT = { boot, setSession: async (s) => { S = s; setHash(''); if (dlg.open) dlg.close(); await render(); } };
+window.PT = { boot, setSession: async (s) => { edits.clear(); S = s; setHash(''); if (dlg.open) dlg.close(); await render(); } };
 if (!window.PT_API) boot();
